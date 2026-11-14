@@ -142,8 +142,17 @@ class GravitySDK {
     }
   }
 
-  /// Sends queued requests now (e.g. from the app's own connectivity
-  /// listener). Completes when the queue is empty or blocked by a failure.
+  /// Reports restored connectivity when the host has its own network monitor.
+  /// No monitor or plugin is required. Coalesces repeated notifications and
+  /// preserves queue pauses caused by server errors. Before initialize(), no-op.
+  void notifyNetworkAvailable() {
+    if (apiKey.isEmpty || section.isEmpty) return;
+    GravityRepo.instance.outbox.notifyNetworkAvailable();
+  }
+
+  /// Forces queued delivery now, bypassing an existing backoff pause.
+  /// For network restoration use [notifyNetworkAvailable], which preserves
+  /// server-error pauses. Completes when empty or blocked by a failure.
   ///
   /// With [offlineQueue] disabled, only mandatory modal WRIMP is drained.
   /// A queued event without identity waits for the session initialisation that

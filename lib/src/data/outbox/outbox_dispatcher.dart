@@ -305,6 +305,18 @@ class OutboxDispatcher with WidgetsBindingObserver {
     });
   }
 
+  bool _networkWakeScheduled = false;
+
+  /// Optional host signal; coalesces bursts and preserves server-error pauses.
+  void notifyNetworkAvailable() {
+    if (_networkWakeScheduled) return;
+    _networkWakeScheduled = true;
+    scheduleMicrotask(() {
+      _networkWakeScheduled = false;
+      onRequestSucceeded();
+    });
+  }
+
   /// A request elsewhere just succeeded: the network is back. Pierces a pause
   /// caused by a network failure; a pause after a server error keeps ticking.
   void onRequestSucceeded() {
