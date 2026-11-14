@@ -116,49 +116,59 @@ class GravityRepo {
     }
   }
 
-  /// Delivers a frozen `/event` body.
-  ///
-  /// A body without identity was queued before any session existed. It takes
-  /// the same session path as an online request: it waits for an
-  /// initialisation already in flight, or performs it itself and keeps the
-  /// uid the server assigns. Sending it anonymously instead would make the
-  /// server mint a throwaway user for the event, while the app's next request
-  /// would be given another one.
+  /// Reuses main session initialization only while this queued anonymous
+  /// event still belongs to the same persisted and process-local owner.
   Future<void> _sendDeferredEvent(OutboxEntry entry, int epoch) async {
     final body = entry.body!;
     if (_hasIdentity(body['user'])) {
       await _api.postEventBody(body, deferred: true);
       return;
     }
-
+    final sessionGeneration = _sessionManager.generation;
+    final processGeneration = _sessionManager.anonymousGeneration;
+    bool sameOwner() => sessionGeneration == _sessionManager.generation &&
+        processGeneration == _sessionManager.anonymousGeneration &&
+        (entry.anonymousGeneration ?? 0) == processGeneration;
+    final token = sameOwner() ? await _sessionManager.readEventLifetime() : null;
+    if (outbox.epoch != epoch) return;
+    if (!sameOwner() || token == null || token != entry.eventLifetime) {
+      await _api.postEventBody(body, deferred: true);
+      return;
+    }
     final ownership = _SessionOwnership(
-      _startSessionInitializationIfFirst(null),
-      _sessionManager.generation,
+      _startSessionInitializationIfFirst(null), sessionGeneration,
     );
     try {
       final user = await _resolveSessionUser(null, ownership);
-      // clearQueue() ran while we waited for the session: this entry is no
-      // longer part of any queue, so nothing goes on the wire. No session
-      // will come back either, so a gate we own must not stay pending.
       if (outbox.epoch != epoch) {
         _releaseSessionOwnership(ownership);
         return;
       }
-
-      final resolved = _withIdentity(body, user);
+      if (!sameOwner()) {
+        _releaseSessionOwnership(ownership);
+        await _api.postEventBody(body, deferred: true);
+        return;
+      }
+      var resolved = _withIdentity(body, user);
       if (!identical(resolved, body)) {
-        // The identity is the event's from now on: a network failure after
-        // this must not let a later reset hand the retry to someone else.
-        // A refused write is reported by the dispatcher; the send goes on.
-        await outbox.update(entry.copyWith(body: resolved));
+        await _sessionManager.bindEventLifetime(
+          token, sessionGeneration, processGeneration,
+          () => outbox.update(entry.copyWith(body: resolved),
+            requirePersistence: true,
+            precondition: () => sameOwner() && outbox.epoch == epoch),
+        );
         if (outbox.epoch != epoch) {
           _releaseSessionOwnership(ownership);
           return;
         }
+        resolved = outbox.snapshot.where((e) => e.id == entry.id).firstOrNull?.body ?? body;
       }
-
       final response = await _api.postEventBody(resolved, deferred: true);
-      await _finalizeSession(null, response.user, ownership.completer, ownership.generation);
+      if (sameOwner()) {
+        await _finalizeSession(null, response.user, ownership.completer, sessionGeneration);
+      } else {
+        _releaseSessionOwnership(ownership);
+      }
     } catch (error, stackTrace) {
       _handleSessionFailure(ownership.completer, error, stackTrace);
       rethrow;
@@ -187,11 +197,18 @@ class GravityRepo {
     };
   }
 
-  static OutboxEntry _eventEntry(Map<String, dynamic> body, DateTime raisedAt) => OutboxEntry(
+  static OutboxEntry _eventEntry(
+    Map<String, dynamic> body,
+    DateTime raisedAt,
+    int anonymousGeneration,
+    String? eventLifetime,
+  ) => OutboxEntry(
     id: const Uuid().v4(),
     kind: OutboxKind.event,
     createdAt: raisedAt.toUtc(),
     body: body,
+    anonymousGeneration: anonymousGeneration,
+    eventLifetime: eventLifetime,
   );
 
   /// Baked into [_chooseBatcher] on first use; override in tests before the
@@ -240,6 +257,7 @@ class GravityRepo {
 
     // The event happened now; everything below may wait for the session.
     final raisedAt = Clock.now();
+    final anonymousGeneration = _sessionManager.anonymousGeneration;
     final ownership = _SessionOwnership(
       _startSessionInitializationIfFirst(customUser),
       _sessionManager.generation,
@@ -251,6 +269,7 @@ class GravityRepo {
 
     Map<String, dynamic>? frozen;
     OutboxEntry? reserved;
+    String? capturedLifetime;
     // Until our own request is on the wire, any failure is someone else's
     // (the session request we waited for, storage) and says nothing about
     // this event: it must stay queued rather than be dropped as rejected.
@@ -265,14 +284,29 @@ class GravityRepo {
       // Reserve the cold-start read before yielding: even if a reset follows
       // while storage is loading, the event keeps the uid from before it.
       // Do not reserve an anonymous body before this snapshot has resolved.
-      final known = await _sessionManager.snapshotEventUser(customUser);
+      final snapshot = _sessionManager.snapshotEventUser(customUser);
+      final lifetimeSnapshot = _sessionManager.captureEventLifetime(snapshot);
+      final known = await snapshot;
+      final eventLifetime = await lifetimeSnapshot;
+      capturedLifetime = eventLifetime;
       final context = await _mixPageContextAttributes(pageContext);
-      frozen = await _api.buildEventBody(events, known, context, options, now: raisedAt);
-      final entry = _eventEntry(frozen, raisedAt);
+      frozen = await _api.buildEventBody(
+        events,
+        known,
+        context,
+        options,
+        now: raisedAt,
+      );
+      final entry = _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime);
       // Asked inside the write: a clear that lands while the body is being
       // built or while the write waits its turn keeps the event off the disk,
       // where a restart would otherwise find it and send it.
-      if (await outbox.reserve(entry, precondition: () => outbox.epoch == epoch)) reserved = entry;
+      if (await outbox.reserve(
+        entry,
+        precondition: () => outbox.epoch == epoch,
+      )) {
+        reserved = entry;
+      }
       if (outbox.epoch != epoch) {
         if (reserved != null) await outbox.discard(reserved.id);
         _releaseSessionOwnership(ownership);
@@ -300,9 +334,10 @@ class GravityRepo {
       final owner = _eventOwner(
         known,
         resolved,
-        identityChanged: raisedGen != ownership.generation,
+        identityChanged:
+            raisedGen != ownership.generation,
       );
-      final body = _withUser(frozen, owner);
+      var body = _withUser(frozen, owner);
       // Whatever has to be re-queued below is re-queued for the same user as
       // the request on the wire.
       frozen = body;
@@ -311,7 +346,9 @@ class GravityRepo {
       // whoever is signed in by then.
       if (reserved != null && !_sameIdentity(known, owner)) {
         reserved = reserved.copyWith(body: body);
-        await outbox.update(reserved);
+        // This is the body about to go on the wire, regardless of a custom
+        // identity change while initialization was pending. A retry must keep it.
+        await outbox.update(reserved, precondition: () => outbox.epoch == epoch);
       }
       // That write is a suspension point of its own: a clear inside it takes
       // this event with it just as one before it would.
@@ -331,9 +368,6 @@ class GravityRepo {
         customUser,
         response.user,
         ownership.completer,
-        // An event that already knew whose it was may not adopt a session
-        // opened after a reset or restore: the generation it was raised in
-        // makes saveUser skip exactly that case, and keep the rest.
         _hasUserIdentity(known) ? raisedGen : ownership.generation,
       );
       if (reserved != null) await outbox.complete(reserved.id);
@@ -356,7 +390,7 @@ class GravityRepo {
         // the time): one more try to get it on disk. The epoch is checked
         // inside the write, where a clear can no longer slip past it.
         queued = await outbox.enqueue(
-          _eventEntry(frozen, raisedAt),
+          _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime),
           precondition: () => outbox.epoch == epoch,
         );
       } else if (reserved != null) {
@@ -382,7 +416,10 @@ class GravityRepo {
   }
 
   /// The frozen body with the session identity resolved for this send.
-  static Map<String, dynamic> _withUser(Map<String, dynamic> frozen, User? user) => {
+  static Map<String, dynamic> _withUser(
+    Map<String, dynamic> frozen,
+    User? user,
+  ) => {
     ...frozen,
     'user': user?.toJson() ?? <String, dynamic>{},
   };

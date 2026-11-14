@@ -159,14 +159,14 @@ class OutboxStore {
 
   /// Writes [entry] over the queued entry with the same id; a no-op when the
   /// entry is already gone.
-  Future<void> replace(OutboxEntry entry) async {
+  Future<void> replace(OutboxEntry entry, {bool Function()? precondition, bool rollbackOnFailure = false}) async {
     await load();
     await _transaction(() {
       final index = _entries.indexWhere((e) => e.id == entry.id);
       if (index == -1) return null;
       _entries[index] = entry;
       return true;
-    });
+    }, precondition: precondition, rollbackOnFailure: rollbackOnFailure);
   }
 
   /// Drops entries whose [OutboxEntry.createdAt] is older than [maxAge]

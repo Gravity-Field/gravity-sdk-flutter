@@ -13,6 +13,14 @@ import 'package:gravity_sdk/src/utils/logger.dart';
 
 typedef OutboxSender = Future<void> Function(OutboxEntry entry);
 
+/// A preparation write failed; keep the event for a storage retry.
+class OutboxIdentityPersistenceFailure implements Exception {
+  const OutboxIdentityPersistenceFailure(this.cause);
+  final Object cause;
+  @override
+  String toString() => 'Deferred identity persistence failed: $cause';
+}
+
 /// Drains ordinary entries FIFO. Modal retries have their own persisted retry
 /// times in the same store, so a failed WRIMP cannot block later entries. Wake-up signals: app start, return to foreground, any
 /// successful online request, a backoff timer, the queue being switched on,
@@ -24,7 +32,8 @@ typedef OutboxSender = Future<void> Function(OutboxEntry entry);
 ///
 /// Nothing here throws to the caller: the queue is best effort, so a storage
 /// failure is reported and swallowed. The one exception is [clear], whose
-/// caller must learn when the data is still on disk.
+/// caller must learn when the data is still on disk. Identity-binding writes
+/// requested with requirePersistence also fail preparation so delivery retries.
 class OutboxDispatcher with WidgetsBindingObserver {
   OutboxDispatcher({
     required OutboxStore store,
@@ -227,11 +236,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   /// Rewrites a reserved entry (the online path learned its identity after
   /// reserving it). A no-op when the entry was evicted meanwhile.
-  Future<void> update(OutboxEntry entry) async {
+  Future<void> update(OutboxEntry entry, {bool requirePersistence = false, bool Function()? precondition}) async {
     try {
-      await _store.replace(entry);
+      await _store.replace(entry, precondition: precondition, rollbackOnFailure: requirePersistence);
     } catch (error, stackTrace) {
       _reportStoreError('update', error, stackTrace);
+      if (requirePersistence) throw OutboxIdentityPersistenceFailure(error);
     }
   }
 
@@ -480,6 +490,10 @@ class OutboxDispatcher with WidgetsBindingObserver {
           // The queue was cleared while this was on the wire: nothing to
           // retry, and no pause for whatever gets queued next.
           if (epoch != _epoch) return;
+          if (error is OutboxIdentityPersistenceFailure) {
+            _scheduleRetry(RetryClass.transient);
+            return;
+          }
           if (entry.isModalImpression) {
             await _deferModal(entry, error, stackTrace);
             continue;

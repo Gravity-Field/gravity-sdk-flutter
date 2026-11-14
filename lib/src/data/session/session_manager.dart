@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:uuid/uuid.dart';
+import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:flutter/foundation.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/prefs/prefs.dart';
@@ -24,6 +26,73 @@ class SessionManager {
 
   int _generation = 0;
   int get generation => _generation;
+
+  int _anonymousGeneration = 0;
+  int get anonymousGeneration => _anonymousGeneration;
+  String? _eventLifetimeToken;
+  bool _eventLifetimeKnown = false;
+  int? _lastLifetimeWarning;
+
+  /// Custom changes invalidate queued ownership only; the live anonymous
+  /// session and its durable lifetime are unchanged.
+  void endQueuedAnonymousOwnership() => _anonymousGeneration++;
+
+  void _warnLifetimeFailure() {
+    if (_lastLifetimeWarning == _generation) return;
+    _lastLifetimeWarning = _generation;
+    try { talker.warning('Event lifetime could not be persisted; affected events remain anonymous'); } catch (_) {}
+  }
+
+  /// Reserve this read alongside the event's user snapshot before yielding.
+  Future<String?> captureEventLifetime(Future<User?> userSnapshot) {
+    if (_eventLifetimeKnown) return Future.value(_eventLifetimeToken);
+    final capturedGeneration = _generation;
+    String? token;
+    return _enqueueIdentityUpdate(() async {
+      User? user;
+      try { user = await userSnapshot; }
+      catch (_) { return; } // The event's existing catch owns this failure.
+      if (user?.uid != null || user?.custom != null) return;
+      try {
+        token = await Prefs.instance.getEventLifetime();
+        if (token == null) {
+          final created = const Uuid().v4();
+          await Prefs.instance.setEventLifetime(created);
+          token = created;
+        }
+        if (capturedGeneration == _generation) {
+          _eventLifetimeToken = token;
+          _eventLifetimeKnown = true;
+        }
+      } catch (_) {
+        token = null;
+        _warnLifetimeFailure();
+      }
+    }).then((_) => token);
+  }
+
+  Future<String?> readEventLifetime() {
+    String? token;
+    return _enqueueIdentityUpdate(() async {
+      try {
+        final stored = await Prefs.instance.getEventLifetime();
+        if (!_eventLifetimeKnown || stored == _eventLifetimeToken) token = stored;
+      } catch (_) { _warnLifetimeFailure(); }
+    }).then((_) => token);
+  }
+
+  /// Check the durable lifetime after pending identity commits. The outbox
+  /// rechecks generations when its write starts; that is the binding point.
+  /// Its storage must not hold the identity queue while the write completes.
+  Future<void> bindEventLifetime(String token, int generation, int processGeneration,
+      Future<void> Function() persist) async {
+    final stored = await readEventLifetime();
+    if (stored != token || generation != _generation ||
+        processGeneration != _anonymousGeneration) {
+      return;
+    }
+    await persist();
+  }
 
   /// Completes and is replaced on every generation bump, so a waiter parked
   /// behind an older gate can move on without waiting for that gate's owner.
@@ -211,12 +280,24 @@ class SessionManager {
     return run;
   }
 
-  Future<void> _writeUserId(String uid) async {
+  Future<void> _writeUserId(String uid, {String? eventLifetime}) async {
+    // A refused boundary keeps the old disk record, but the next successful
+    // response belongs to the new in-memory lifetime. Persist its marker first
+    // so a restarted dispatcher cannot bind old entries to this later UID.
+    final lifetime = eventLifetime ?? (_eventLifetimeKnown
+        ? (_eventLifetimeToken ??= const Uuid().v4()) : null);
     final hook = beforeUserIdWrite;
     if (hook != null) {
       await hook(uid);
     }
-    await Prefs.instance.setUserId(uid);
+    if (lifetime == null) {
+      await Prefs.instance.setUserId(uid);
+    } else {
+      if (!await Prefs.instance.setUserIdentity(uid, lifetime)) {
+        if (_eventLifetimeToken == lifetime) _eventLifetimeToken = null;
+        _warnLifetimeFailure();
+      }
+    }
   }
 
   /// Records [uid] as the one the listener knows and notifies it if that is a
@@ -311,6 +392,9 @@ class SessionManager {
   }
 
   Future<void> resetSession() async {
+    final token = const Uuid().v4();
+    _eventLifetimeToken = token;
+    _eventLifetimeKnown = true;
     _bumpGeneration();
     _userIdCache = null;
     _userIdOnDisk = false;
@@ -325,7 +409,12 @@ class SessionManager {
         // a uid the app may hold a copy of: removing it is a change to tell.
         final stored = await Prefs.instance.getUserId();
         try {
-          await Prefs.instance.removeUserId();
+          // Marker first, then the original plain-UID removal. Marker
+          // refusal adds no reset error; a mismatched marker never binds.
+          if (!await Prefs.instance.setUserIdentity(null, token)) {
+            if (_eventLifetimeToken == token) _eventLifetimeToken = null;
+            _warnLifetimeFailure();
+          }
         } finally {
           // The session is gone from memory whatever the disk did, so the
           // listener hears about it either way; the caller learns from the
@@ -355,6 +444,9 @@ class SessionManager {
   /// duration of the write. The uid cache is filled only after the write, so
   /// readers released by the gate see the stored value.
   Future<void> restoreUserId(String uid) async {
+    final token = const Uuid().v4();
+    _eventLifetimeToken = token;
+    _eventLifetimeKnown = true;
     _bumpGeneration();
     final capturedGeneration = _generation;
     _userIdCache = null;
@@ -366,7 +458,7 @@ class SessionManager {
     _identityReplacementFuture = restoreCompleter.future;
     try {
       await _enqueueIdentityUpdate(() async {
-        await _writeUserId(uid);
+        await _writeUserId(uid, eventLifetime: token);
         if (capturedGeneration != _generation) {
           // A newer reset or restore is queued behind us and will overwrite
           // the stored uid; its generation owns the cache now.

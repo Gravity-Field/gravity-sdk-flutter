@@ -85,6 +85,7 @@ void main() {
   final oldPlatform = SharedPreferencesStorePlatform.instance;
   late _PlatformDisk disk;
   late HttpServer serverA;
+  late String eventLifetime;
   late HttpServer serverB;
   Completer<void>? holdEvent;
   Completer<void>? holdVisit;
@@ -123,6 +124,7 @@ void main() {
   }
 
   OutboxEntry anonymous(String id) => OutboxEntry(
+    eventLifetime: eventLifetime,
     id: id,
     kind: OutboxKind.event,
     createdAt: Clock.now(),
@@ -228,6 +230,7 @@ void main() {
     await sdk.flushQueue();
     await empty();
     await sdk.resetUser();
+    eventLifetime = (await Prefs.instance.getEventLifetime())!;
     recorded.clear();
     timers.clear();
   });

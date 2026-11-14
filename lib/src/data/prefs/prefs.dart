@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class Prefs {
   static const _keyUserId = 'gravity_user_id';
+  static const _keyEventLifetime = 'gravity_event_lifetime';
   static const _keyDeviceId = 'gravity_device_id';
   static const _keyOutbox = 'gravity_outbox';
 
@@ -52,11 +54,54 @@ class Prefs {
   }
 
   Future<void> setUserId(String uid) async {
-    await _writeIdentity(_keyUserId, uid);
+    final token = await getEventLifetime();
+    if (token == null) {
+      await _writeIdentity(_keyUserId, uid);
+    } else {
+      await setUserIdentity(uid, token);
+    }
   }
 
-  Future<String?> getUserId() async {
-    return _readStringValue(_keyUserId);
+  // Keep this key plain: an older SDK must still read the canonical UID.
+  Future<String?> getUserId() => _readStringValue(_keyUserId);
+
+  Future<String?> getEventLifetime() async {
+    final raw = await _readStringValue(_keyEventLifetime);
+    if (raw == null) return null;
+    try {
+      final value = jsonDecode(raw);
+      if (value is Map && value['eventLifetime'] is String &&
+          value.containsKey('uid') && value['uid'] == await getUserId()) {
+        return value['eventLifetime'] as String;
+      }
+    } catch (_) {} // A partial or unknown marker cannot authorize binding.
+    return null;
+  }
+
+  /// Write the intended UID/token marker BEFORE changing the plain UID. A
+  /// crash between writes leaves a new token (or an owner mismatch), so old
+  /// unbound events cannot adopt the replacement identity.
+  /// Marker failure never changes the original UID API's success or error;
+  /// its owner check also prevents a stale token authorizing a different UID.
+  /// The caller disables binding in memory when the result is false.
+  Future<bool> setUserIdentity(String? uid, String token) async {
+    var marked = true;
+    try {
+      await _writeIdentity(_keyEventLifetime,
+          jsonEncode({'uid': uid, 'eventLifetime': token}));
+    } catch (_) { marked = false; }
+    if (uid == null) {
+      await removeUserId();
+    } else {
+      await _writeIdentity(_keyUserId, uid);
+    }
+    return marked;
+  }
+
+  Future<void> setEventLifetime(String token) async {
+    final uid = await getUserId();
+    await _writeIdentity(_keyEventLifetime,
+        jsonEncode({'uid': uid, 'eventLifetime': token}));
   }
 
   Future<void> removeUserId() async {

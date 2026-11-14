@@ -7,6 +7,7 @@ import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/api/api.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
+import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/ui/widgets/close_button.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/modal/modal_content.dart';
@@ -168,6 +169,9 @@ void main() {
     Clock.now = () => now;
   });
   setUp(() {
+    // A widget test may leave the identity chain in its disposed fake-async
+    // zone. The next test must reserve event snapshots in its own zone.
+    SessionManager.instance.resetIdentityQueueForTests();
     caseId++;
     campaignSuffix = '';
     stepOverride = null;

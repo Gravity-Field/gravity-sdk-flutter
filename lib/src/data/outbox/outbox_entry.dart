@@ -11,6 +11,8 @@ class OutboxEntry {
     this.attempts = 0,
     this.body,
     this.url,
+    this.anonymousGeneration,
+    this.eventLifetime,
   });
 
   static const int schemaVersion = 1;
@@ -33,6 +35,18 @@ class OutboxEntry {
   /// Engagement URL for [OutboxKind.engagement].
   final String? url;
 
+  /// Process-local ordering for an event raised before it reaches storage.
+  /// Loading starts at the anonymous process lifetime (zero); custom users
+  /// are never restored from disk.
+  final int? anonymousGeneration;
+
+  /// Opaque durable identity lifetime; absent legacy tokens never bind.
+  final String? eventLifetime;
+
+  bool get hasUserIdentity => body?['user'] is Map &&
+      ((body!['user'] as Map)['uid'] != null || (body!['user'] as Map)['custom'] != null);
+  bool get unboundAnonymous => kind == OutboxKind.event && !hasUserIdentity;
+
   /// Modal WRIMP uses the same engagement queue, including when optional
   /// offline event buffering is disabled. Its URL already binds the user.
   bool get isModalImpression => kind == OutboxKind.engagement && body?['modalImpression'] == true;
@@ -47,13 +61,18 @@ class OutboxEntry {
   bool isExpired(Duration maxAge, DateTime now) =>
       isModalImpression ? now.difference(createdAt) >= effectiveMaxAge(maxAge) : now.difference(createdAt) > maxAge;
 
-  OutboxEntry copyWith({int? attempts, Map<String, dynamic>? body}) => OutboxEntry(
+  OutboxEntry copyWith({
+    int? attempts,
+    Map<String, dynamic>? body,
+  }) => OutboxEntry(
     id: id,
     kind: kind,
     createdAt: createdAt,
     attempts: attempts ?? this.attempts,
     body: body ?? this.body,
     url: url,
+    anonymousGeneration: anonymousGeneration,
+    eventLifetime: eventLifetime,
   );
 
   Map<String, dynamic> toJson() => {
@@ -64,6 +83,7 @@ class OutboxEntry {
     'attempts': attempts,
     if (body != null) 'body': body,
     if (url != null) 'url': url,
+    if (eventLifetime != null) 'eventLifetime': eventLifetime,
   };
 
   /// Returns `null` for entries written by another schema version or with
@@ -115,6 +135,8 @@ class OutboxEntry {
       attempts: attempts is int ? attempts : 0,
       body: body is Map<String, dynamic> ? body : null,
       url: url is String ? url : null,
+      eventLifetime: json['eventLifetime'] is String ? json['eventLifetime'] as String : null,
+      anonymousGeneration: 0,
     );
   }
 }

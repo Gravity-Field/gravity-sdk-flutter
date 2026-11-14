@@ -193,6 +193,9 @@ class GravitySDK {
     if (previous?.custom != value?.custom ||
         previous?.ses != value?.ses ||
         previous?.uid != value?.uid) {
+      if (previous?.custom != value?.custom || previous?.uid != value?.uid) {
+        SessionManager.instance.endQueuedAnonymousOwnership();
+      }
       IdentityVersion.bump();
     }
   }
