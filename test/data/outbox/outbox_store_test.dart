@@ -23,7 +23,7 @@ class _FlakyPrefs extends Prefs {
   int reads = 0;
 
   @override
-  Future<Map<String, String>> readOutboxEntries({bool reload = false}) async {
+  Future<Map<String, String>> readOutboxEntries() async {
     reads++;
     if (reads == 1) {
       throw MissingPluginException('no prefs plugin');
@@ -53,9 +53,9 @@ class _FailSecondReadPrefs extends Prefs {
   int reads = 0;
 
   @override
-  Future<Map<String, String?>> readOutboxEntries({bool reload = false}) async {
+  Future<Map<String, String?>> readOutboxEntries() async {
     if (++reads > 1) throw MissingPluginException('no prefs plugin');
-    return super.readOutboxEntries(reload: reload);
+    return super.readOutboxEntries();
   }
 }
 

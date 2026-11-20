@@ -197,6 +197,8 @@ class GravitySDK {
   /// [notifyNetworkAvailable], which preserves server-error pauses.
   /// Completes when empty or blocked by a failure. Queued events go out at
   /// most 5 per second, so a full queue of 500 takes about 100 s.
+  /// In an engine that does not own the queue (several FlutterEngines in one
+  /// process), the call only wakes the engine that owns it.
   ///
   /// With [offlineQueue] disabled, only mandatory modal WRIMP is drained.
   /// A queued event without identity waits for the session initialisation that

@@ -22,7 +22,7 @@ class _QueueReadFailurePrefs extends Prefs {
   _QueueReadFailurePrefs() : super.forTesting();
 
   @override
-  Future<Map<String, String?>> readOutboxEntries({bool reload = false}) async =>
+  Future<Map<String, String?>> readOutboxEntries() async =>
       throw StateError('outbox storage unavailable');
 }
 

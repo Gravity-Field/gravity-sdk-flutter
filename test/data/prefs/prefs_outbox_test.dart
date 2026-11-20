@@ -54,7 +54,7 @@ void main() {
     await prefs.writeOutboxEntry('${Prefs.outboxEntryPrefix}ns:c', '{"id":"c"}');
     await prefs.removeOutboxEntry('${Prefs.outboxEntryPrefix}ns:a');
     await prefs.removeOutbox();
-    expect((await prefs.readOutboxEntries(reload: true)).keys, {
+    expect((await prefs.readOutboxEntriesFromPlatform())!.keys, {
       '${Prefs.outboxEntryPrefix}other:b',
       '${Prefs.outboxEntryPrefix}ns:c',
     });

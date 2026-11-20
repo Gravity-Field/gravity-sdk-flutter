@@ -31,6 +31,16 @@ class OutboxStore {
   /// be rolled back: memory is ahead of the disk. [sync] re-writes them.
   final Set<String> _pendingWrites = {};
 
+  /// Keys of writes the platform refused and memory rolled back. Android's
+  /// `commit()` keeps a refused value in the platform's memory, so a reload
+  /// can hand it back: [refresh] keeps memory's word for these keys.
+  final Set<String> _refused = {};
+
+  /// Ids of entries [refresh] found on disk without having them in memory:
+  /// another engine of the process queued them, and may be sending them
+  /// online right now.
+  final Set<String> _foreign = {};
+
   /// The largest sequence ever seen or handed out in this process: on disk
   /// (entries of a newer schema included), reserved for a legacy migration
   /// or given to an append. Never decreases, so an entry appended later can
@@ -94,23 +104,7 @@ class OutboxStore {
       _raiseHighWater(entry.sequence);
       _entries.add(entry);
     }
-    // An entry [adoptNamespace] moved whose old key could not be removed is
-    // on disk twice: keep the copy that has a namespace.
-    final byId = <String, OutboxEntry>{};
-    for (final entry in _entries) {
-      final other = byId[entry.id];
-      if (other != null && (other.namespace ?? '').isNotEmpty) {
-        unreadable.add(entry.storageKey);
-        continue;
-      }
-      if (other != null) unreadable.add(other.storageKey);
-      byId[entry.id] = entry;
-    }
-    if (byId.length != _entries.length) {
-      _entries
-        ..clear()
-        ..addAll(byId.values);
-    }
+    unreadable.addAll(_dropDuplicateIds());
     _entries.sort(_fifo);
     _loaded = true;
     // Best effort and before any mutation can run: load() precedes them all.
@@ -124,6 +118,90 @@ class OutboxStore {
       }
     }
   }
+
+  /// An entry [adoptNamespace] moved whose old key could not be removed is
+  /// on disk twice: keeps the copy that has a namespace and returns the keys
+  /// of the copies dropped from memory.
+  List<String> _dropDuplicateIds() {
+    final stale = <String>[];
+    final byId = <String, OutboxEntry>{};
+    for (final entry in _entries) {
+      final other = byId[entry.id];
+      if (other != null && (other.namespace ?? '').isNotEmpty) {
+        stale.add(entry.storageKey);
+        continue;
+      }
+      if (other != null) stale.add(other.storageKey);
+      byId[entry.id] = entry;
+    }
+    if (byId.length != _entries.length) {
+      _entries
+        ..clear()
+        ..addAll(byId.values);
+    }
+    return stale;
+  }
+
+  /// Reads the queue keys again straight from the platform store, so what
+  /// other engines of this process wrote or removed shows up (row 24): an
+  /// entry only the disk has joins the queue ([isForeign]), one the disk lost
+  /// (another engine delivered or cleared it) leaves it, and the disk's copy
+  /// replaces memory's. Memory keeps its word for keys it is ahead of the
+  /// disk on: a write [sync] still has to make, a removal the platform
+  /// refused (the entry is not brought back) and a write it refused (not
+  /// brought back either). Values that cannot be read are skipped and left
+  /// for [load] of a later launch.
+  ///
+  /// The SharedPreferences cache is not touched
+  /// ([Prefs.readOutboxEntriesFromPlatform]). Runs serialized with the
+  /// queue's own writes, after all of them reached the platform. A no-op
+  /// when the platform's answer cannot be trusted.
+  Future<void> refresh() async {
+    await load();
+    await _serialized(() async {
+      final stored = await _prefs.readOutboxEntriesFromPlatform();
+      if (stored == null) return;
+      final now = Clock.now();
+      final onDisk = <String, OutboxEntry>{};
+      for (final MapEntry(:key, :value) in stored.entries) {
+        if (_pendingRemovals.contains(key) || _refused.contains(key)) continue;
+        final json = value == null ? null : _decode(value);
+        if (json == null) continue;
+        if (OutboxEntry.isFutureVersion(json)) {
+          final sequence = json['seq'];
+          if (sequence is int) _raiseHighWater(sequence);
+          continue;
+        }
+        var entry = OutboxEntry.fromJson(json);
+        if (entry == null || entry.storageKey != key) continue;
+        if (entry.createdAt.isAfter(now)) entry = entry.copyWith(createdAt: now);
+        _raiseHighWater(entry.sequence);
+        onDisk[key] = entry;
+      }
+      final merged = <OutboxEntry>[];
+      for (final entry in _entries) {
+        final key = entry.storageKey;
+        final fromDisk = onDisk.remove(key);
+        if (_pendingWrites.contains(key) || _refused.contains(key)) {
+          merged.add(entry);
+        } else if (fromDisk != null) {
+          merged.add(fromDisk);
+        }
+      }
+      merged.addAll(onDisk.values);
+      _foreign.addAll(onDisk.values.map((e) => e.id));
+      _entries
+        ..clear()
+        ..addAll(merged);
+      _dropDuplicateIds();
+      _entries.sort(_fifo);
+      final ids = {for (final e in _entries) e.id};
+      _foreign.retainWhere(ids.contains);
+    });
+  }
+
+  /// Whether [refresh] brought the entry with [id] in from another engine.
+  bool isForeign(String id) => _foreign.contains(id);
 
   void _raiseHighWater(int sequence) {
     if (sequence > _highWater) _highWater = sequence;
@@ -571,6 +649,8 @@ class OutboxStore {
             _entries
               ..clear()
               ..addAll(before);
+            // Even the writes that landed: memory no longer has them.
+            _refused.addAll(change.writes.map((e) => e.storageKey));
           } else {
             _pendingWrites.addAll(change.writes.skip(index).map((e) => e.storageKey));
           }
@@ -594,6 +674,7 @@ class OutboxStore {
     await _prefs.writeOutboxEntry(key, jsonEncode(entry.toJson()));
     _pendingWrites.remove(key);
     _pendingRemovals.remove(key);
+    _refused.remove(key);
   }
 
   /// Removes [keys] one by one; a refused one is kept for [sync]. Returns
@@ -606,6 +687,7 @@ class OutboxStore {
       try {
         await _prefs.removeOutboxEntry(key);
         _pendingRemovals.remove(key);
+        _refused.remove(key);
       } catch (error, stackTrace) {
         _pendingRemovals.add(key);
         failure ??= (error, stackTrace);

@@ -3,6 +3,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/types.dart';
 
 class Prefs {
   static const _keyUserId = 'gravity_user_id';
@@ -137,16 +139,41 @@ class Prefs {
     return _readStringValue(_keyDeviceId);
   }
 
-  /// Every per-entry queue key and its raw value. With [reload], the platform
-  /// store is read again first, so writes made by another isolate show up.
-  /// A value of another type under a queue key comes back as null: it cannot
-  /// be an entry, and must not make the rest of the queue unreadable.
-  Future<Map<String, String?>> readOutboxEntries({bool reload = false}) async {
+  /// Every per-entry queue key and its raw value, as this isolate's
+  /// SharedPreferences cache has them. A value of another type under a queue
+  /// key comes back as null: it cannot be an entry, and must not make the
+  /// rest of the queue unreadable.
+  Future<Map<String, String?>> readOutboxEntries() async {
     final prefs = await _prefs;
-    if (reload) await prefs.reload();
     return {
       for (final key in prefs.getKeys())
         if (key.startsWith(outboxEntryPrefix)) key: _stringOrNull(prefs.get(key)),
+    };
+  }
+
+  /// The plugin's default key prefix on the platform side.
+  static const _platformPrefix = 'flutter.';
+
+  /// [readOutboxEntries] straight from the platform store, so writes made by
+  /// another engine of the process show up (row 24). Unlike
+  /// `SharedPreferences.reload()` it leaves the cache alone: a key the app
+  /// writes meanwhile is not rolled back, and neither is the identity.
+  ///
+  /// Null when the platform's answer cannot be trusted: the app moved the
+  /// plugin off its default prefix (`SharedPreferences.setPrefix`), which
+  /// shows as a cached SDK key the platform does not have under it.
+  Future<Map<String, String?>?> readOutboxEntriesFromPlatform() async {
+    final prefs = await _prefs;
+    final stored = await SharedPreferencesStorePlatform.instance.getAllWithParameters(
+      GetAllParameters(filter: PreferencesFilter(prefix: '${_platformPrefix}gravity_')),
+    );
+    final cachedSdkKeys = prefs.getKeys().where((key) => key.startsWith('gravity_'));
+    if (prefs.containsKey(_keyDeviceId) && !stored.containsKey('$_platformPrefix$_keyDeviceId')) return null;
+    if (stored.isEmpty && cachedSdkKeys.isNotEmpty) return null;
+    return {
+      for (final MapEntry(:key, :value) in stored.entries)
+        if (key.startsWith('$_platformPrefix$outboxEntryPrefix'))
+          key.substring(_platformPrefix.length): _stringOrNull(value),
     };
   }
 

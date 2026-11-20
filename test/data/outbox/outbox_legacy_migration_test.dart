@@ -45,12 +45,12 @@ class _FlakyMigrationPrefs extends Prefs {
   }
 
   @override
-  Future<Map<String, String?>> readOutboxEntries({bool reload = false}) async {
+  Future<Map<String, String?>> readOutboxEntries() async {
     if (readFailures > 0) {
       readFailures--;
       throw StateError('outbox storage unavailable');
     }
-    return super.readOutboxEntries(reload: reload);
+    return super.readOutboxEntries();
   }
 
   @override

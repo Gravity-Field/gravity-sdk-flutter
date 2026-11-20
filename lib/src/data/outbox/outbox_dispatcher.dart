@@ -8,6 +8,7 @@ import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/outbox/backoff.dart';
 import 'package:gravity_sdk/src/data/outbox/delivery_failure.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_entry.dart';
+import 'package:gravity_sdk/src/data/outbox/outbox_owner.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_store.dart';
 import 'package:gravity_sdk/src/models/external/offline_queue_settings.dart';
 import 'package:gravity_sdk/src/utils/clock.dart';
@@ -78,6 +79,10 @@ enum OutboxPause {
 /// removes it on success ([complete]); while it is reserved the drain steps
 /// over it. After a crash nothing is reserved, so the entry is simply queued.
 ///
+/// Only one engine of the process drains ([OutboxOwner], row 24); the others
+/// write entries and make their online attempts, and ask the owner to look
+/// at the disk.
+///
 /// Nothing here throws to the caller: the queue is best effort, so a storage
 /// failure is reported and swallowed. The one exception is [clear], whose
 /// caller must learn when the data is still on disk. Identity-binding writes
@@ -90,12 +95,20 @@ class OutboxDispatcher with WidgetsBindingObserver {
     void Function(OutboxEntry entry)? onDropped,
     String Function()? namespace,
     bool Function(OutboxEntry entry) Function()? modalFilter,
+    OutboxOwner? owner,
   }) : _store = store,
        _sender = sender,
        _settings = settings,
        _onDropped = onDropped,
        _namespace = namespace ?? _noNamespace,
-       _modalFilter = modalFilter;
+       _modalFilter = modalFilter,
+       _owner = owner ?? ownerFactory() {
+    _owner.onPeer = _onPeer;
+  }
+
+  /// Builds the [OutboxOwner] of a dispatcher constructed without one.
+  @visibleForTesting
+  static OutboxOwner Function() ownerFactory = IsolateOutboxOwner.new;
 
   static String _noNamespace() => '';
 
@@ -111,6 +124,17 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// The largest body, in UTF-8 bytes of its JSON, that is written to disk
   /// (row 12). A larger event gets its online attempt only.
   static const int maxPersistedBodyBytes = 64 * 1024;
+
+  /// How long an entry another engine queued ([OutboxStore.isForeign]) and
+  /// never tried waits before the owner sends it: that engine may be making
+  /// its online attempt with it right now (row 24).
+  @visibleForTesting
+  static const Duration peerSendGrace = Duration(seconds: 90);
+
+  /// How often an engine that does not own the queue reads the disk again
+  /// before counting, clearing or appending (row 24).
+  @visibleForTesting
+  static const Duration peerRefreshInterval = Duration(seconds: 5);
 
   /// The shortest time between the starts of two sends of one drain pass
   /// (row 19): a backlog goes out at most 5 requests per second.
@@ -134,6 +158,51 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   final OutboxStore _store;
   final OutboxSender _sender;
+
+  /// Which engine of the process drains the queue.
+  final OutboxOwner _owner;
+
+  /// [OutboxOwner.acquire] threw: no owner can be agreed on, so this engine
+  /// drains as the only one rather than never.
+  bool _ownerUnavailable = false;
+
+  /// Another engine of the process was seen: entries may reach the disk
+  /// past this isolate's cache, so every drain reads the disk again first.
+  /// Never set in an app with one engine, which keeps the queue's reads as
+  /// they were.
+  bool _peers = false;
+
+  /// A peer may have written entries: the next poke drains (and re-reads the
+  /// disk) even when this queue's memory has nothing to send.
+  bool _refreshPending = false;
+
+  /// The [_acquire] in flight; concurrent callers share it.
+  Future<bool>? _acquiring;
+
+  /// A poke came while [_acquiring] was already asking: it may follow a
+  /// write the owner has not been told about, so it asks once more.
+  bool _askAgain = false;
+
+  /// When [_refreshAsPeer] last read the disk.
+  DateTime? _lastPeerRefresh;
+
+  /// An engine that does not own the queue reads the disk again, at most once
+  /// per [peerRefreshInterval] unless [force]d: the owner delivers and drops
+  /// entries without this engine's memory knowing, which would otherwise
+  /// count delivered entries, evict for an overflow that is not there and
+  /// leave the owner's entries out of a clear.
+  Future<void> _refreshAsPeer({bool force = false}) async {
+    if (_isOwner || !_peers) return;
+    final now = Clock.now();
+    final last = _lastPeerRefresh;
+    if (!force && last != null && !now.isBefore(last) && now.difference(last) < peerRefreshInterval) return;
+    _lastPeerRefresh = now;
+    try {
+      await _store.refresh();
+    } catch (error, stackTrace) {
+      _reportStoreError('refresh', error, stackTrace);
+    }
+  }
   final OfflineQueueSettings Function() _settings;
 
   /// The queue new entries belong to ([outboxNamespace] of the current api
@@ -222,7 +291,55 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _store.reportUnreadable();
   }
 
-  bool get _canDrain => _settings().enabled || _store.snapshot().any((e) => e.isModalImpression);
+  /// The queue has something it may send: it is enabled, or modal WRIMP waits.
+  bool get _queueOpen => _settings().enabled || _store.snapshot().any((e) => e.isModalImpression);
+
+  bool get _isOwner => _ownerUnavailable || _owner.isOwner;
+
+  bool get _canDrain => _isOwner && _queueOpen;
+
+  /// Claims the queue for this engine (row 24). Returns whether it drains;
+  /// when it has just become the owner, it drains now. After a peer was
+  /// seen, the disk is read again first.
+  Future<bool> _acquire() => _acquiring ??= _acquireOnce().whenComplete(() {
+    _acquiring = null;
+    if (_askAgain) {
+      _askAgain = false;
+      if (!_isOwner) unawaited(_acquire());
+    }
+  });
+
+  Future<bool> _acquireOnce() async {
+    final wasOwner = _isOwner;
+    try {
+      final owner = await _owner.acquire();
+      if (_owner.hasPeers) _peers = true;
+      if (!owner) {
+        _peers = true;
+        return false;
+      }
+    } catch (error, stackTrace) {
+      _ownerUnavailable = true;
+      _reportStoreError('owner', error, stackTrace);
+    }
+    if (!wasOwner && _isOwner) {
+      if (_peers) _refreshPending = true;
+      poke();
+    }
+    return _isOwner;
+  }
+
+  /// Another engine asked for the queue: it may have written entries. In the
+  /// background no timer runs here, and a queue switched off sends nothing,
+  /// so the queue goes to the engine that asks; otherwise this one keeps it
+  /// and looks at the disk.
+  bool _onPeer() {
+    _peers = true;
+    if (_inBackground || !_queueOpen) return false;
+    _refreshPending = true;
+    poke();
+    return true;
+  }
 
   /// Entries the online path is sending right now; drains step over them.
   final Set<String> _inFlight = {};
@@ -261,6 +378,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
     if (_started) return;
     _started = true;
     _migrating = true;
+    // Pinging a dead owner takes a while: start does not wait for it. The
+    // claim drains once it succeeds.
+    unawaited(_acquire());
     try {
       await _store.load();
       // A queue left by 0.24.0–0.26.2 joins the namespace of the first
@@ -525,6 +645,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       return false;
     }
     final stamped = entry.copyWith(namespace: _namespace());
+    if (!_isOwner && _peers) await _refreshAsPeer();
     try {
       final dropped = precondition == null
           ? await _store.append(stamped, maxEntries: settings.maxEntries)
@@ -546,15 +667,26 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// Starts a drain unless the queue is disabled, a backoff pause is still
   /// ticking, or there is nothing to send. A drain already running picks the
   /// request up when it finishes.
+  ///
+  /// An engine that does not own the queue asks for it instead: the owner,
+  /// if alive, then looks at the disk for what this one wrote.
   void poke() {
-    if (_migrating || !_canDrain) return;
+    if (_migrating || !_queueOpen) return;
+    if (!_isOwner) {
+      if (_acquiring != null) {
+        _askAgain = true;
+      } else {
+        unawaited(_acquire());
+      }
+      return;
+    }
     if (_draining != null) {
       _pokeRequested = true;
       return;
     }
     // Entries of other namespaces are never next, but a drain still has to
     // run for their expiry.
-    if (_nextEntry() == null && !_anyExpired()) {
+    if (_nextEntry() == null && !_anyExpired() && !_refreshPending) {
       _armModalTimer();
       return;
     }
@@ -628,7 +760,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
   ///
   /// Sends are paced at [minSendInterval], so a full queue of 500 entries
   /// takes about 100 s before the call completes.
+  ///
+  /// In an engine that does not own the queue (row 24) the call only wakes
+  /// the owner: it asks for the queue, and completes at once while the owner
+  /// is alive.
   Future<void> flush() async {
+    if (!_isOwner && _queueOpen) await _acquire();
     // Optional buffering may be disabled while mandatory WRIMP still drains.
     // With no mandatory entries, preserve the disabled queue's no-op behavior.
     if (!_canDrain) return;
@@ -652,6 +789,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       // return from disk on the next launch.
       await _store.sync();
       await _adoptOrphans();
+      if (_peers) _refreshPending = true;
       poke();
     } catch (error, stackTrace) {
       _reportStoreError('flush', error, stackTrace);
@@ -679,6 +817,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _endPaceWait();
     _resetBackoff();
     try {
+      // Every time: a clear must reach what the owner queued a moment ago.
+      if (!_isOwner && _peers) await _refreshAsPeer(force: true);
       await _store.clearWhere((entry) => !entry.isModalImpression);
       // The WRIMP left may have finished a send while the clear waited for
       // storage; its retry timer follows what is on disk now.
@@ -710,6 +850,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     try {
       await _store.load();
       _reportUnreadable();
+      if (!_isOwner && _peers) await _refreshAsPeer();
       final isCurrent = _currentFilter();
       return _store.snapshot().where((entry) => !entry.isModalImpression && isCurrent(entry)).length;
     } catch (error, stackTrace) {
@@ -755,7 +896,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     final now = Clock.now();
     final isCurrent = _currentFilter();
     for (final entry in _store.snapshot()) {
-      if (_inFlight.contains(entry.id) || !isCurrent(entry)) continue;
+      if (_inFlight.contains(entry.id) || !isCurrent(entry) || _inPeerGrace(entry, now) != null) continue;
       if (entry.isModalImpression) {
         if (entry.isExpired(_settings().maxAge, now) ||
             _modalRetryOverrides.contains(entry.id) ||
@@ -770,6 +911,14 @@ class OutboxDispatcher with WidgetsBindingObserver {
     return null;
   }
 
+  /// When the [peerSendGrace] of an entry another engine queued ends, or
+  /// null when it may be sent.
+  DateTime? _inPeerGrace(OutboxEntry entry, DateTime now) {
+    if (entry.attempts != 0 || !_store.isForeign(entry.id)) return null;
+    final end = entry.createdAt.add(peerSendGrace);
+    return end.isAfter(now) ? end : null;
+  }
+
   bool _anyExpired() {
     final now = Clock.now();
     final maxAge = _settings().maxAge;
@@ -779,7 +928,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
   void _wakeModalRetries() =>
       _modalRetryOverrides.addAll(_store.snapshot().where((entry) => entry.isModalImpression).map((entry) => entry.id));
 
-  /// A single timer wakes eligible WRIMP retries in this same dispatcher.
+  /// A single timer wakes eligible WRIMP retries in this same dispatcher,
+  /// and entries of another engine whose [peerSendGrace] ends.
   /// Retry timestamps are persisted, so restart does not reset server backoff.
   void _armModalTimer() {
     _modalTimer?.cancel();
@@ -791,7 +941,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
     final now = Clock.now();
     final isCurrent = _currentFilter();
     for (final entry in _store.snapshot()) {
-      if (!entry.isModalImpression || _inFlight.contains(entry.id) || !isCurrent(entry)) continue;
+      if (_inFlight.contains(entry.id) || !isCurrent(entry)) continue;
+      final grace = _inPeerGrace(entry, now);
+      if (grace != null) {
+        if (earliest == null || grace.isBefore(earliest)) earliest = grace;
+        continue;
+      }
+      if (!entry.isModalImpression) continue;
       var retry = entry.modalRetryAt;
       if (retry == null) continue;
       final expiry = entry.createdAt.add(entry.effectiveMaxAge(_settings().maxAge));
@@ -820,6 +976,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
     // When the previous send of this pass began, for [minSendInterval].
     DateTime? lastSendAt;
     try {
+      // Another engine may have written or removed entries (row 24).
+      if (_peers) {
+        phase = 'refresh';
+        _refreshPending = false;
+        await _store.refresh();
+      }
+      phase = 'prune';
       await _store.sync();
       final expired = await _store.pruneExpired(maxAge: _settings().maxAge, now: Clock.now());
       for (final e in expired) {
@@ -1125,10 +1288,15 @@ class OutboxDispatcher with WidgetsBindingObserver {
         _wakeModalRetries();
         _endNetworkPause();
         _resumePause();
+        // An engine that handed the queue over while in the background asks
+        // for it again (poke does when this one does not own it).
         poke();
       // The pause and its end time stay; [_resumePause] picks them up.
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
+        // An engine whose view is gone lets another one drain; the return
+        // to the foreground asks for the queue again.
+        if (state == AppLifecycleState.detached) _owner.release();
         _inBackground = true;
         _cancelTimer();
         _endPaceWait();
