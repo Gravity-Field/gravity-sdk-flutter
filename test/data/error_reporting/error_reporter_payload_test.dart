@@ -354,19 +354,9 @@ void main() {
       expect(sent.map((p) => p['message']), ['the-same-failure', 'a-different-failure']);
     });
 
-    test('a duplicate is held back for a minute, then reported again', () {
-      report('recurring-failure');
-      now = now.add(const Duration(seconds: 30));
-      report('recurring-failure');
-      now = now.add(const Duration(seconds: 31));
-      report('recurring-failure');
-
-      expect(sent.map((p) => p['message']), ['recurring-failure', 'recurring-failure']);
-    });
-
     test('a report the rate limit turned away is not remembered as sent', () {
       for (var i = 0; i < 10; i++) {
-        report('filler-$i');
+        report('filler-${String.fromCharCode(97 + i)}');
       }
       now = now.add(const Duration(seconds: 30));
       report('turned-away');

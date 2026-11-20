@@ -42,44 +42,25 @@ void main() {
     ErrorReporter.sendOverride = send;
     report('async-failure');
     report('async-failure');
-    expect(attempts, 1, reason: 'pending duplicate is reserved');
+    expect(attempts, 1, reason: 'a pending report holds its type');
     first.completeError(StateError('async failure'));
     await observed;
     await settled();
     report('async-failure');
     await settled();
-    expect(attempts, 2, reason: 'failed delivery cannot mark a hash delivered');
+    expect(attempts, 2, reason: 'a failed delivery releases its type');
   });
 
-  test(
-    'successful dedup expires exactly 60 seconds after completion',
-    () async {
-      final delivery = Completer<void>();
-      var attempts = 0;
-      Future<void> send(Map<String, dynamic> _) {
-        attempts++;
-        return attempts == 1 ? delivery.future : Future<void>.value();
-      }
-
-      ErrorReporter.sendOverride = send;
-      report('completion-window');
-      now = now.add(const Duration(seconds: 30));
-      delivery.complete();
-      await delivery.future;
-      await settled();
-      now = now.add(const Duration(seconds: 59));
-      report('completion-window');
-      expect(
-        attempts,
-        1,
-        reason: 'success is remembered at completion, not admission',
-      );
-      now = now.add(const Duration(seconds: 1));
-      report('completion-window');
-      await settled();
-      expect(attempts, 2, reason: 'age >= 60 seconds expires');
-    },
-  );
+  test('a delivered report is not sent again in the same launch', () {
+    var attempts = 0;
+    ErrorReporter.sendOverride = (_) {
+      attempts++;
+    };
+    report('completion-window');
+    now = now.add(const Duration(seconds: 61));
+    report('completion-window');
+    expect(attempts, 1, reason: 'one report per type per launch, after 60 seconds too');
+  });
 
   test('failed attempts spend budget and expire at exactly 60 seconds', () {
     var attempts = 0;
@@ -117,7 +98,7 @@ void main() {
     await settled();
     expect(sent, hasLength(1));
     for (var i = 0; i < 10; i++) {
-      report('after-identity-$i');
+      report('after-identity-${String.fromCharCode(97 + i)}');
     }
     await settled();
     expect(
@@ -139,7 +120,7 @@ void main() {
 
       ErrorReporter.sendOverride = send;
       for (var i = 0; i < 10; i++) {
-        report('pending-$i');
+        report('pending-${String.fromCharCode(97 + i)}');
       }
       now = now.add(const Duration(seconds: 61));
       report('eleventh-pending');

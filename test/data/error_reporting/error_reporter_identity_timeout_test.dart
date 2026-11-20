@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   for (final lateError in [false, true]) {
     testWidgets(
-      'flu-13 hung identity reads fall back and clear hashes (lateError=$lateError)',
+      'flu-13 hung identity reads fall back and free their delivery slots (lateError=$lateError)',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
         await tester.runAsync(SessionManager.instance.resetSession);
@@ -38,7 +38,7 @@ void main() {
           section: 'timeout',
         );
         for (var i = 0; i < 10; i++) {
-          report('hung-identity-$i');
+          report('hung-identity-${String.fromCharCode(97 + i)}');
         }
         while (reads == 0) {
           await tester.pump();
@@ -51,12 +51,15 @@ void main() {
           isTrue,
         );
         now = now.add(const Duration(minutes: 2));
-        report('hung-identity-0');
+        // A delivered type is not sent again in this launch; forget it so the
+        // retry shows that no delivery slot stayed taken.
+        ErrorReporter.instance.resetLaunchFingerprintsForTests();
+        report('hung-identity-a');
         await tester.pump(const Duration(seconds: 10));
         expect(
           sent,
           hasLength(11),
-          reason: 'expired dedup must not leave an async hash pinned',
+          reason: 'timed-out reads must not keep their delivery slots',
         );
         expect(
           reads,
@@ -80,7 +83,10 @@ void main() {
           reason: 'late completion must not send a timed-out report again',
         );
         now = now.add(const Duration(minutes: 2));
-        report('hung-identity-0');
+        // A delivered type is not sent again in this launch; forget it so the
+        // retry shows that no delivery slot stayed taken.
+        ErrorReporter.instance.resetLaunchFingerprintsForTests();
+        report('hung-identity-a');
         await tester.pump();
         expect(sent.last['uid'], 'late-stored-server');
         expect(sent, hasLength(12));

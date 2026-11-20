@@ -51,11 +51,13 @@ class ErrorReporter {
   );
 
   final List<DateTime> _recentTimestamps = [];
-  // Report hash -> when delivery last completed successfully, oldest first. Entries leave one by
-  // one as they age out of the window, so a burst of distinct reports never
-  // lets every duplicate through at once.
-  final Map<int, DateTime> _recentHashes = {};
-  final Set<int> _pendingHashes = {};
+  // Admitted reports whose delivery has not finished yet. Hung deliveries
+  // keep their slot after their timestamps leave the window.
+  int _inFlight = 0;
+  // Report types admitted in this process (sentry rule 3). A type leaves only
+  // when its delivery fails in a way worth retrying, so an undelivered report
+  // may be sent again.
+  final Set<String> _launchFingerprints = {};
   static const _identityTimeout = Duration(seconds: 3);
   Future<User>? _identityRead;
   int? _identityReadGeneration;
@@ -103,12 +105,15 @@ class ErrorReporter {
     return attempt;
   }
 
-  /// Admits at most ten attempts per minute, reserving pending hashes and
-  /// deduplicating successful deliveries for 60 seconds after completion.
-  /// Failed attempts spend budget but allow a retry. Whatever the caller passes,
-  /// every http(s) URL in the report loses its query, fragment and credentials
-  /// before anything else sees it: those are where user ids, tokens and
-  /// tracking parameters travel.
+  /// Sends at most one report per type ([fingerprintFor]) per launch: a type
+  /// already admitted in this process is dropped before the rate limit. Admits
+  /// at most ten attempts per minute and at most ten deliveries in flight.
+  /// An attempt that fails with a network error, 408, 429 or 5xx spends budget
+  /// but releases its type, so it may be retried; any other answer, 4xx
+  /// included, keeps the type for the rest of the launch. Whatever the caller
+  /// passes, every http(s) URL in the report loses its query, fragment and
+  /// credentials before anything else sees it: those are where user ids,
+  /// tokens and tracking parameters travel.
   void report({
     required String message,
     required String level,
@@ -120,22 +125,22 @@ class ErrorReporter {
     // No transport or test sink can consume this report. Avoid platform work
     // and timeout timers in a widget zone that is about to be disposed.
     if (disableNetworkForTests && sendOverride == null && observer == null) return;
-    int? admittedHash;
+    String? admittedFingerprint;
     try {
       final cleanSection = _sanitizeUrls(section);
       final cleanMessage = _sanitizeBounded(message, _maxMessageLength);
+      final fingerprint = fingerprintFor(cleanSection, cleanMessage);
+      if (_launchFingerprints.contains(fingerprint)) return;
       final cleanStacktrace = _sanitizeBounded(stacktrace ?? '', _maxStacktraceLength);
-      final hash = Object.hash(cleanMessage, cleanStacktrace);
       final now = Clock.now();
       _recentTimestamps.removeWhere((t) => now.difference(t) >= _window);
-      if (_pendingHashes.contains(hash) || _isRecentDuplicate(hash, now) ||
-          _recentTimestamps.length >= _maxErrorsPerMinute ||
-          _pendingHashes.length >= _maxErrorsPerMinute) {
+      if (_recentTimestamps.length >= _maxErrorsPerMinute || _inFlight >= _maxErrorsPerMinute) {
         return;
       }
       _recentTimestamps.add(now);
-      _pendingHashes.add(hash);
-      admittedHash = hash;
+      _inFlight++;
+      _launchFingerprints.add(fingerprint);
+      admittedFingerprint = fingerprint;
 
       final payload = {
         'message': cleanMessage,
@@ -164,19 +169,52 @@ class ErrorReporter {
       final delivery = _nonEmpty(payload['uid'] as String?) != null
           ? _send(cleanSection, payload)
           : _resolveIdentityAndSend(cleanSection, payload);
-      if (delivery == null) {
-        _pendingHashes.remove(hash);
+      void settle(bool keepType) {
+        admittedFingerprint = null;
+        _inFlight--;
+        if (!keepType) _launchFingerprints.remove(fingerprint);
+      }
+
+      if (delivery is Future<bool>) {
+        delivery.then(settle, onError: (Object _) => settle(false)).ignore();
       } else {
-        delivery.whenComplete(() => _pendingHashes.remove(hash)).ignore();
+        settle(delivery);
       }
     } catch (_) {
-      if (admittedHash != null) _pendingHashes.remove(admittedHash);
+      final unsettled = admittedFingerprint;
+      if (unsettled != null) {
+        _inFlight--;
+        _launchFingerprints.remove(unsettled);
+      }
     }
   }
 
+  static final RegExp _uuid = RegExp(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}');
+  static final RegExp _hexId = RegExp(r'\b(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}\b');
+  // An HTTP status after `-> ` keeps its class digit; any other digit run.
+  static final RegExp _statusOrDigits = RegExp(r'-> ([1-5])\d\d\b|\d+');
+
+  /// The type of a report: the SDK section and the message with UUIDs and
+  /// hex ids replaced by `<id>`, an HTTP status after `-> ` by its class
+  /// (`-> 5xx`), and every other run of digits by `#`. A lasting 400 is then
+  /// not hidden behind an earlier 503, while all 5xx stay one type. Both
+  /// arguments are the already sanitized section and message.
+  @visibleForTesting
+  static String fingerprintFor(String section, String message) => '${_normalize(section)}|${_normalize(message)}';
+
+  static String _normalize(String text) =>
+      text
+          .replaceAll(_uuid, '<id>')
+          .replaceAll(_hexId, '<id>')
+          .replaceAllMapped(_statusOrDigits, (m) => m[1] == null ? '#' : '-> ${m[1]}xx');
+
+  /// Forgets the report types sent so far, as a new launch would.
+  @visibleForTesting
+  void resetLaunchFingerprintsForTests() => _launchFingerprints.clear();
+
   static String? _nonEmpty(String? value) => value == null || value.isEmpty ? null : value;
 
-  Future<void> _resolveIdentityAndSend(
+  Future<bool> _resolveIdentityAndSend(
     String section,
     Map<String, dynamic> payload,
   ) async {
@@ -199,12 +237,14 @@ class ErrorReporter {
       }
     }
     payload['uid'] = _nonEmpty(uid) ?? 'no-uid';
-    await _send(section, payload);
+    return _send(section, payload);
   }
 
-  Future<void>? _send(String cleanSection, Map<String, dynamic> payload) {
+  /// Hands [payload] to the transport. Completes with false when the attempt
+  /// may be retried ([_isFinal]) and true otherwise; a failure never surfaces
+  /// as an error.
+  FutureOr<bool> _send(String cleanSection, Map<String, dynamic> payload) {
     try {
-      final hash = Object.hash(payload['message'], payload['stacktrace']);
       final observe = observer;
       if (observe != null) {
         // It only watches: it may neither edit the report on its way out — nor
@@ -219,20 +259,25 @@ class ErrorReporter {
       if (send != null) {
         final completion = send(payload);
         if (completion is Future<void>) {
-          return completion.then<void>((_) {
-            _recentHashes[hash] = Clock.now();
-          });
+          return completion.then((_) => true, onError: _isFinal);
         }
-        _recentHashes[hash] = Clock.now();
-        return null;
+        return true;
       }
-      if (disableNetworkForTests) return null;
-      return _dio.post(_endpoint, data: payload).then<void>((_) {
-        _recentHashes[hash] = Clock.now();
-      });
-    } catch (_) {
-      return null;
+      // Nothing is sent, as nothing would fail in production: the type stays.
+      if (disableNetworkForTests) return true;
+      return _dio.post(_endpoint, data: payload).then((_) => true, onError: _isFinal);
+    } catch (error) {
+      return _isFinal(error);
     }
+  }
+
+  /// Whether a failed delivery is final: sdk-sentry answered a 4xx other than
+  /// 408 and 429, so sending the same report again would be refused again.
+  /// Network errors, 408, 429 and 5xx may be retried.
+  static bool _isFinal(Object error) {
+    if (error is! DioException) return false;
+    final status = error.response?.statusCode;
+    return status != null && status >= 400 && status < 500 && status != 408 && status != 429;
   }
 
   /// Reports a failed HTTP request. The message is built from the request
@@ -307,11 +352,6 @@ class ErrorReporter {
       return List<Object?>.unmodifiable(value.map(_readOnlyValue));
     }
     return value;
-  }
-
-  bool _isRecentDuplicate(int hash, DateTime now) {
-    _recentHashes.removeWhere((_, sentAt) => now.difference(sentAt) >= _window);
-    return _recentHashes.containsKey(hash);
   }
 
   String _truncate(String value, int maxLength) {

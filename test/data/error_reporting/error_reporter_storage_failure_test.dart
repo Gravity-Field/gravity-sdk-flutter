@@ -32,7 +32,7 @@ void main() {
     );
 
     // Both reports wait for storage concurrently. Only the one dispatched
-    // first should spend the deduplication budget, even with no usable uid.
+    // first is sent; the other has the same type, even with no usable uid.
     report();
     report();
     await Future<void>.delayed(Duration.zero);

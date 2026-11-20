@@ -19,7 +19,7 @@ class _HungPreferences extends InMemorySharedPreferencesStore {
 
 void main() {
   testWidgets(
-    'flu-13 hung device fallback also times out and clears its pending hash',
+    'flu-13 hung device fallback also times out and frees its delivery slot',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final originalStore = SharedPreferencesStorePlatform.instance;
@@ -47,6 +47,9 @@ void main() {
       await tester.pump(const Duration(seconds: 10));
       expect(sent.single['uid'], 'no-uid');
       now = now.add(const Duration(minutes: 2));
+      // A delivered type is not sent again in this launch; forget it so the
+      // retry shows that no delivery slot stayed taken.
+      ErrorReporter.instance.resetLaunchFingerprintsForTests();
       report();
       await tester.pump(const Duration(seconds: 10));
       expect(sent, hasLength(2));
