@@ -9,6 +9,11 @@ class LoggerManager {
 
   static final LoggerManager instance = LoggerManager._();
 
+  /// Whether log lines are printed to the console. Tests turn it off for the
+  /// whole suite; the stream and history still receive every line.
+  @visibleForTesting
+  static bool consoleLogsEnabled = true;
+
   // One instance for the life of the process: the HTTP logger of Api holds
   // on to it from the moment the repository is built, so a later configure()
   // must retune this very instance rather than replace it.
@@ -29,7 +34,10 @@ class LoggerManager {
 
   void initDefault() {
     _talker.configure(
-      settings: talker_lib.TalkerSettings(enabled: kDebugMode),
+      settings: talker_lib.TalkerSettings(
+        enabled: kDebugMode,
+        useConsoleLogs: consoleLogsEnabled,
+      ),
       filter: _AcceptAllFilter(),
     );
     _isInitialized = true;
@@ -43,7 +51,10 @@ class LoggerManager {
       );
     } else {
       _talker.configure(
-        settings: talker_lib.TalkerSettings(enabled: true),
+        settings: talker_lib.TalkerSettings(
+          enabled: true,
+          useConsoleLogs: consoleLogsEnabled,
+        ),
         filter: _LogLevelFilter(logLevel),
       );
     }

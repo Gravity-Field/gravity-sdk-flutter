@@ -89,6 +89,7 @@ void main() {
   final originalTimerFactory = OutboxDispatcher.timerFactory;
   final originalJitter = OutboxDispatcher.jitter;
   final originalPrefs = Prefs.instance;
+  final originalLifecycleObserver = OutboxDispatcher.lifecycleObserverEnabled;
 
   OutboxDispatcher outbox() => GravityRepo.instance.outbox;
   PageContext ctx() => const PageContext(type: ContextType.cart, data: [], location: '/cart');
@@ -111,6 +112,9 @@ void main() {
 
   Iterable<({String section, Map<String, dynamic> payload})> persistReports() =>
       observed.where((r) => r.section == 'OutboxDispatcher.persist');
+
+  Iterable<({String section, Map<String, dynamic> payload})> eventReports() =>
+      observed.where((r) => r.section == 'GravityRepo.event');
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
@@ -138,7 +142,7 @@ void main() {
 
   tearDownAll(() async {
     await server.close();
-    OutboxDispatcher.lifecycleObserverEnabled = true;
+    OutboxDispatcher.lifecycleObserverEnabled = originalLifecycleObserver;
     Api.retryDelays = originalRetryDelays;
     OutboxDispatcher.timerFactory = originalTimerFactory;
     OutboxDispatcher.jitter = originalJitter;
@@ -176,6 +180,7 @@ void main() {
     final report = persistReports().single.payload;
     expect(report['message'], 'Outbox entry too large to persist');
     expect(report['level'], 'warning');
+    expect(eventReports(), hasLength(1), reason: '$observed');
   });
 
   test('row 12: an oversized event the server takes is delivered', () async {
@@ -200,5 +205,6 @@ void main() {
     expect(report['level'], 'error');
     expect(report['extra'], {'phase': 'reserve'});
     expect(observed.where((r) => r.section.startsWith('OutboxDispatcher')), hasLength(1));
+    expect(eventReports(), hasLength(1), reason: '$observed');
   });
 }

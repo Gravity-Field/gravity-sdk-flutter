@@ -481,6 +481,39 @@ void main() {
     },
   );
 
+  test(
+    'a refused binding write is reported once, by the queue, not as a session failure',
+    () async {
+      await raise();
+      await sdk.flushQueue();
+      await SessionManager.instance.saveUser(
+        null,
+        const User(uid: 'original-uid', ses: 'original-ses'),
+        SessionManager.instance.generation,
+      );
+      final sections = <String>[];
+      ErrorReporter.observer = (section, _) => sections.add(section);
+      addTearDown(() => ErrorReporter.observer = null);
+      disk.refuseOutbox = true;
+      status = 200;
+
+      await sdk.flushQueue();
+      await sdk.flushQueue();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(await sdk.pendingDeliveries, 1);
+      expect(
+        sections.where((s) => s == 'OutboxDispatcher.update'),
+        hasLength(1),
+        reason: '$sections',
+      );
+      expect(sections, isNot(contains('GravityRepo.visit')));
+      disk.refuseOutbox = false;
+      await sdk.flushQueue();
+      expect(await sdk.pendingDeliveries, 0);
+    },
+  );
+
   for (final reset in [true, false]) {
     test(
       'a server uid saved after a refused ${reset ? 'reset' : 'restore'} rotates the durable lifetime',

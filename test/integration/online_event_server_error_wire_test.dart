@@ -166,8 +166,9 @@ void main() {
   });
 
   setUp(() async {
-    // Empties the queue and ends any pause the previous test left.
-    await sdk.clearQueue();
+    // Empties the queue and ends any pause the previous test left; a clear
+    // keeps a server pause, so the test's clean slate is used.
+    await outbox().clearAllForTests();
     sdk.setOptions(proxyUrl: a.url);
     SessionManager.instance.resetIdentityQueueForTests();
     await SessionManager.instance.resetSession();
@@ -201,7 +202,7 @@ void main() {
 
   test('row 2: 408 and 500 are sent once and queued too', () async {
     for (final status in [408, 500]) {
-      await sdk.clearQueue();
+      await outbox().clearAllForTests();
       a.reset();
       a.eventStatus = status;
       await event('s$status');
@@ -287,6 +288,22 @@ void main() {
     await settled();
     expect(fromOutbox(), hasLength(1));
     expect(observed.where((r) => r.section.startsWith('Api.')), isEmpty);
+  });
+
+  test('row 2: clearQueue keeps the server pause and its reported incident', () async {
+    a.eventStatus = 503;
+    await event('o1');
+    final until = outbox().pauseUntil;
+    expect(fromOutbox(), hasLength(1));
+
+    await sdk.clearQueue();
+    expect(outbox().pause, OutboxPause.server);
+    expect(outbox().pauseUntil, until);
+
+    newLaunchForReports();
+    await event('o2');
+    expect(a.count('/event'), 2);
+    expect(fromOutbox(), hasLength(1), reason: 'the same incident is not reported again');
   });
 
   test('row 2: a pause already running keeps its step and its end', () async {
@@ -375,7 +392,7 @@ void main() {
 
   test('row 6 online: 403, 404, 407 and 302 on an online /event keep the event queued', () async {
     for (final status in [403, 404, 407, 302]) {
-      await sdk.clearQueue();
+      await outbox().clearAllForTests();
       a.reset();
       a.eventStatus = status;
       await event('c$status');

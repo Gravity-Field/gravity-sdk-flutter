@@ -196,7 +196,9 @@ class GravitySDK {
   /// the call completes at once. For network restoration use
   /// [notifyNetworkAvailable], which preserves server-error pauses.
   /// Completes when empty or blocked by a failure. Queued events go out at
-  /// most 5 per second, so a full queue of 500 takes about 100 s.
+  /// most 5 per second, so a full queue of 500 takes about 100 s. While the
+  /// app is in the background the call sends at most one queued event and
+  /// completes; the rest goes out once the app is back in the foreground.
   /// In an engine that does not own the queue (several FlutterEngines in one
   /// process), the call only wakes the engine that owns it.
   ///
@@ -220,12 +222,17 @@ class GravitySDK {
   /// Drops every event waiting in the offline queue, for good, whatever api
   /// key and section it was queued under. Meant for cases where the queued
   /// data must not stay on the device or must not be delivered later (a
-  /// privacy-driven sign-out, a shared device, a switch of environment). [resetUser] does not do this: events that happened
-  /// before a sign-out are still delivered for the user who raised them.
+  /// privacy-driven sign-out, a shared device, a switch of environment).
+  /// [resetUser] does not do this: events that happened before a sign-out
+  /// are still delivered for the user who raised them.
+  ///
+  /// A pause after a server error (408, 429, 5xx) or one the server asked
+  /// for with `Retry-After` is not ended: an event raised after the call
+  /// waits for it too. A pause after a network or configuration error is.
   ///
   /// Works while [offlineQueue] is disabled. Throws when storage refused to
-  /// write the empty queue (the data may still be on disk) and when called
-  /// before [initialize]. A request already on the wire finishes on its own
+  /// remove the events (they may still be on disk) and when called before
+  /// [initialize]. A request already on the wire finishes on its own
   /// and is not re-queued; an event still waiting for its session is
   /// dropped without being sent.
   ///

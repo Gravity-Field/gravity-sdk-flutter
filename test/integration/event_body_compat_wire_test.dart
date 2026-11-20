@@ -84,7 +84,14 @@ void main() {
     expect(body['sec'], 'compat-section');
     expect(body['device'], {'ua': 'compat-ua', 'id': 'compat-device'});
     expect(body['user'], {'uid': 'compat-uid'});
-    expect(body['options'], Options().toJson());
+    expect(body['options'], {
+      'isReturnCounter': false,
+      'isReturnUserInfo': false,
+      'isReturnAnalyticsMetadata': false,
+      'isImplicitPageview': false,
+      'isImplicitImpression': true,
+      'isBuildEngagementUrl': true,
+    });
     expect(body['data'], [
       {'type': 'compat-v1', 'name': 'compat', 'eventTime': '2026-11-20T09:30:00.000Z'},
     ]);

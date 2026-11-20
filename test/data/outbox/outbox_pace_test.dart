@@ -156,12 +156,12 @@ void main() {
     final d = await started(['a', 'b', 'c']);
 
     expect(sentIds, ['a']);
-    expect(timers.last.delay, const Duration(milliseconds: 200));
-    timers.last.fire();
+    expect(paceTimers.last.delay, const Duration(milliseconds: 200));
+    paceTimers.last.fire();
     await pumpEventQueue();
     expect(sentIds, ['a', 'b']);
-    expect(timers.last.delay, const Duration(milliseconds: 200));
-    timers.last.fire();
+    expect(paceTimers.last.delay, const Duration(milliseconds: 200));
+    paceTimers.last.fire();
     await pumpEventQueue();
     expect(sentIds, ['a', 'b', 'c']);
     expect(d.isIdle, isTrue);
@@ -175,8 +175,8 @@ void main() {
     await started(['a', 'b']);
 
     expect(sentIds, ['a']);
-    expect(timers.last.delay, const Duration(milliseconds: 50));
-    timers.last.fire();
+    expect(paceTimers.last.delay, const Duration(milliseconds: 50));
+    paceTimers.last.fire();
     await pumpEventQueue();
     expect(sentIds, ['a', 'b']);
   });
@@ -193,13 +193,13 @@ void main() {
     sendTime = const Duration(hours: -1);
     await started(['a', 'b']);
 
-    expect(timers.last.delay, OutboxDispatcher.minSendInterval);
+    expect(paceTimers.last.delay, OutboxDispatcher.minSendInterval);
   });
 
   test('clearQueue during the pacing wait sends nothing more', () async {
     final d = await started(['a', 'b', 'c']);
     expect(sentIds, ['a']);
-    final pace = timers.last;
+    final pace = paceTimers.last;
 
     await d.clear();
     await pumpEventQueue();
@@ -231,7 +231,7 @@ void main() {
 
   test('row 18/19: going to the background ends the pacing wait and the pass; the return resumes it', () async {
     final d = await started(['a', 'b', 'c']);
-    final pace = timers.last;
+    final pace = paceTimers.last;
 
     d.didChangeAppLifecycleState(AppLifecycleState.paused);
     await pumpEventQueue();
@@ -242,8 +242,8 @@ void main() {
     d.didChangeAppLifecycleState(AppLifecycleState.resumed);
     await pumpEventQueue();
     expect(sentIds, ['a', 'b']);
-    expect(timers.last.delay, OutboxDispatcher.minSendInterval);
-    timers.last.fire();
+    expect(paceTimers.last.delay, OutboxDispatcher.minSendInterval);
+    paceTimers.last.fire();
     await pumpEventQueue();
     expect(sentIds, ['a', 'b', 'c']);
   });
@@ -330,14 +330,14 @@ void main() {
     await pumpEventQueue();
     expect(sentIds, ['a']);
 
-    timers.last.fire();
+    paceTimers.last.fire();
     await pumpEventQueue();
     expect(sentIds, ['a', 'b']);
   });
 
   test('a server pause that starts during the pacing wait holds the next send', () async {
     final d = await started(['a', 'b']);
-    final pace = timers.last;
+    final pace = paceTimers.last;
     final online = entry('online');
     expect(await d.reserve(online), isTrue);
     await d.release(online.id, failure: badResponse(503));
@@ -353,7 +353,7 @@ void main() {
     final d = await started(['a', 'b']);
     namespace = 'ns-b';
 
-    timers.last.fire();
+    paceTimers.last.fire();
     await pumpEventQueue();
     expect(sentIds, ['a']);
     expect(d.isIdle, isTrue);
@@ -376,9 +376,9 @@ void main() {
     // 'a' was refused, the drain waits before 'b': the expiry is reported already.
     expect(drops().map((r) => r['message']), ['Outbox dropped 1 entries: expired']);
 
-    timers.last.fire();
+    paceTimers.last.fire();
     await pumpEventQueue();
-    timers.last.fire();
+    paceTimers.last.fire();
     await pumpEventQueue();
     expect(sentIds, ['c']);
     expect(d.isIdle, isTrue);

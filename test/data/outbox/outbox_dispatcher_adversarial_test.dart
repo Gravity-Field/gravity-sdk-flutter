@@ -405,25 +405,16 @@ void main() {
     },
   );
 
-  test('500 sequential appends preserve FIFO and report timing', () async {
+  test('500 sequential appends preserve FIFO with one write per entry', () async {
     await store.load();
-    final watch = Stopwatch()..start();
     for (var i = 0; i < 500; i++) {
       await store.append(entry('$i'), maxEntries: 500);
     }
-    watch.stop();
-    final measurement =
-        '500 append: ${watch.elapsedMicroseconds} us; '
-        '${disk.writes} entry writes; memory-backed fake, not device latency';
-    // Timing is diagnostic, never a speed threshold.
-    // ignore: avoid_print -- intentional benchmark diagnostic from this test.
-    print(measurement);
-    expect(
-      store.snapshot().map((e) => e.id),
-      List.generate(500, (i) => '$i'),
-      reason: measurement,
-    );
-    expect(disk.entries, hasLength(500), reason: measurement);
+    // Timing on a memory-backed fake says nothing about a device, so only
+    // the number of writes is checked: an append never rewrites the queue.
+    expect(disk.writes, 500);
+    expect(store.snapshot().map((e) => e.id), List.generate(500, (i) => '$i'));
+    expect(disk.entries, hasLength(500));
   });
 
   test('HTTP EOF wrapped as unknown retains entry and retries', () async {

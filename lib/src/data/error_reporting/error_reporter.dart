@@ -300,6 +300,11 @@ class ErrorReporter {
           .replaceAll(_hexId, '<id>')
           .replaceAllMapped(_statusOrDigits, (m) => m[1] == null ? '#' : '-> ${m[1]}xx');
 
+  /// Admitted reports whose delivery has not settled yet, so a test can wait
+  /// for a real delivery to finish instead of sleeping.
+  @visibleForTesting
+  int get inFlightForTests => _inFlight;
+
   /// Forgets the report types sent so far, as a new launch would.
   @visibleForTesting
   void resetLaunchFingerprintsForTests() => _launchFingerprints.clear();

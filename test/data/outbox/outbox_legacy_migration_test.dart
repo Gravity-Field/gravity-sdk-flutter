@@ -207,6 +207,40 @@ void main() {
     expect(await readDiskOutbox(), isEmpty);
   });
 
+  test('a migrated entry over 64 KB stays on disk and is delivered', () async {
+    // The size limit keeps new bodies off the disk; one 0.26.x already wrote
+    // there is kept, since dropping it would lose the event.
+    final big = {
+      ...legacyEntry(0),
+      'body': {
+        ...legacyEntry(0)['body'] as Map<String, dynamic>,
+        'data': [
+          {'type': 'big', 'name': 'x' * 70000, 'eventTime': '2026-11-19T10:00:00.000Z'},
+        ],
+      },
+    };
+    expect(utf8.encode(jsonEncode(big['body'])).length, greaterThan(OutboxDispatcher.maxPersistedBodyBytes));
+    SharedPreferences.setMockInitialValues(legacyOutboxSeed([big]));
+    final store = OutboxStore(prefs: Prefs.forTesting());
+    final wire = <String>[];
+    final dispatcher = OutboxDispatcher(
+      store: store,
+      sender: (entry) async => wire.add(jsonEncode(entry.body)),
+      settings: () => const OfflineQueueSettings(),
+      namespace: () => ns,
+    );
+    await store.load();
+    await store.migrateLegacy(ns);
+    expect((await readDiskOutbox()).single['body'], big['body']);
+
+    await dispatcher.start();
+    await dispatcher.flush();
+
+    expect(wire, [jsonEncode(big['body'])]);
+    expect(await readDiskOutbox(), isEmpty);
+    expect(sent, isEmpty, reason: '$sent');
+  });
+
   test('migration interrupted after the first entry resumes without duplicates', () async {
     SharedPreferences.setMockInitialValues(legacyOutboxSeed(legacy));
     final killed = OutboxStore(prefs: _FlakyMigrationPrefs(failWriteAt: 2));

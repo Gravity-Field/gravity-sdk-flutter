@@ -10,7 +10,6 @@ import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
-import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,7 +20,6 @@ void main() {
   late Completer<void> arrived;
   late Completer<void> release;
   late Completer<void> trackingArrived;
-  var errorCase = 0;
   String? heldPath;
   var failHeld = false;
   final paths = <String>[];
@@ -357,21 +355,11 @@ void main() {
     test(
       '${call.key} stops priority fallback after a stale choose failure',
       () async {
-        // Each case gets a fresh reporting window, so rate limiting cannot
-        // make the absence of the resolver report a false positive.
-        final originalNow = Clock.now;
-        var now = DateTime.now().add(Duration(minutes: 10 * ++errorCase));
-        Clock.now = () => now;
-        addTearDown(() => Clock.now = originalNow);
+        // flutter_test_config.dart resets the per-launch and per-minute
+        // report limits before each test, so a missing resolver report is
+        // not hidden by an earlier case.
         final reportedSections = <String>[];
-        ErrorReporter.observer = (section, _) {
-          reportedSections.add(section);
-          if (section == 'GravityRepo.getContentByCampaignIdWithDetails') {
-            // The resolver receives the same exception and stack trace. Move
-            // past deduplication too, so a redundant stale report is observable.
-            now = now.add(const Duration(minutes: 2));
-          }
-        };
+        ErrorReporter.observer = (section, _) => reportedSections.add(section);
         addTearDown(() => ErrorReporter.observer = null);
         heldPath = '/choose';
         failHeld = true;

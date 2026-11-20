@@ -417,21 +417,16 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// it drops.
   Future<bool> deliverModal(
     OutboxEntry entry, {
-    bool Function()? precondition,
     void Function()? onEnqueued,
   }) async {
     assert(entry.isModalImpression);
-    final persisted = await reserve(entry, precondition: precondition);
+    final persisted = await reserve(entry);
     // Appearance is independent of HTTP latency, rejection or retry. Notify
     // after the durable write (or its best-effort failure), before sending.
     try {
       onEnqueued?.call();
     } catch (error, stackTrace) {
       _reportStoreError('modalCallback', error, stackTrace);
-    }
-    if (precondition != null && !precondition()) {
-      _inFlight.remove(entry.id);
-      return false;
     }
     try {
       await _sender(entry);
@@ -761,7 +756,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// queue pauses never hold back, goes out, and the call then completes.
   ///
   /// Sends are paced at [minSendInterval], so a full queue of 500 entries
-  /// takes about 100 s before the call completes.
+  /// takes about 100 s before the call completes. In the background (row 18)
+  /// the drain makes one send and stops, so the call completes after it.
   ///
   /// In an engine that does not own the queue (row 24) the call only wakes
   /// the owner: it asks for the queue, and completes at once while the owner
@@ -802,8 +798,10 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// Drops every queued event of every namespace, including one the online
   /// path is sending right now (its completion then finds nothing to remove)
   /// and one a drain has on the wire (it is not re-queued on failure).
-  /// Cancels the backoff pause: there is nothing left to retry. Works while
-  /// the queue is disabled.
+  /// Ends a network or configuration pause and restarts their schedules. A
+  /// server or Retry-After pause stays to its end, with its step: it is
+  /// about the server, not the data, so an event queued after the clear
+  /// waits for it too. Works while the queue is disabled.
   ///
   /// Modal WRIMP stays, with its own retry: it is what keeps the campaign
   /// from being shown again until the server confirms the impression (or for
@@ -817,7 +815,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Future<void> clear() async {
     _epoch++;
     _endPaceWait();
-    _resetBackoff();
+    _resetClientPauses();
     try {
       // Every time: a clear must reach what the owner queued a moment ago.
       if (!_isOwner && _peers) await _refreshAsPeer(force: true);
@@ -1272,6 +1270,17 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _serverLevel = 0;
     _configurationLevel = 0;
     _endPause();
+  }
+
+  /// What [clear] resets: the network and configuration pauses and their
+  /// schedules, which are about this device and its settings. A server or
+  /// Retry-After pause is the server's: it keeps its end, its timer, the
+  /// server schedule and its reported incident.
+  void _resetClientPauses() {
+    _reportedIncidents.remove(OutboxPause.configuration);
+    _networkLevel = 0;
+    _configurationLevel = 0;
+    if (_pause == OutboxPause.network || _pause == OutboxPause.configuration) _endPause();
   }
 
   void _cancelTimer() {

@@ -506,6 +506,69 @@ void main() {
     expect(reports.single['message'], 'Outbox send failed locally: StateError');
   });
 
+  group('clearQueue and the server pauses', () {
+    test('a Retry-After pause outlives clear and holds a new entry until its end', () async {
+      final d = await failOnce(http(429, retryAfter: '120'));
+      final pauseTimer = timers.single;
+      expect(d.pause, OutboxPause.retryAfter);
+
+      await d.clear();
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(d.pauseUntil, t0.add(const Duration(seconds: 120)));
+      expect(pauseTimer.isActive, isTrue);
+
+      await d.enqueue(entry('b'));
+      await settle();
+      expect(senderCalls, 1, reason: 'nothing goes out before the server said so');
+
+      pauseTimer.fire();
+      await settle();
+      expect(delivered, ['b']);
+    });
+
+    test('a server pause outlives clear, holds a new entry and keeps its step', () async {
+      final d = await failOnce(http503());
+      final pauseTimer = timers.single;
+      expect(d.pause, OutboxPause.server);
+      expect(pauseTimer.delay, const Duration(seconds: 5));
+
+      await d.clear();
+      expect(d.pause, OutboxPause.server);
+      expect(d.pauseUntil, t0.add(const Duration(seconds: 5)));
+      expect(pauseTimer.isActive, isTrue);
+
+      await d.enqueue(entry('b'));
+      await settle();
+      expect(senderCalls, 1, reason: 'nothing goes out before the pause ends');
+
+      failures.add(http503());
+      pauseTimer.fire();
+      await settle();
+      expect(senderCalls, 2);
+      expect(timers.last.delay, const Duration(seconds: 15), reason: 'the server schedule is not reset');
+    });
+
+    for (final (name, failure, pause) in [
+      ('network', () => dio(DioExceptionType.connectionError), OutboxPause.network),
+      ('configuration', () => http(401), OutboxPause.configuration),
+    ]) {
+      test('clear ends a $name pause', () async {
+        final d = await failOnce(failure());
+        final pauseTimer = timers.single;
+        expect(d.pause, pause);
+
+        await d.clear();
+        expect(d.pause, OutboxPause.none);
+        expect(d.pauseUntil, isNull);
+        expect(pauseTimer.isActive, isFalse);
+
+        await d.enqueue(entry('b'));
+        await settle();
+        expect(delivered, ['b']);
+      });
+    }
+  });
+
   test('a successful sdk-sentry delivery does not wake the queue', () async {
     // The real report transport, against a loopback sdk-sentry.
     var reportRequests = 0;
@@ -534,15 +597,16 @@ void main() {
     ErrorReporter.disableNetworkForTests = false;
     ErrorReporter.endpointForTests = 'http://127.0.0.1:${server.port}/error';
     ErrorReporter.instance.report(message: 'probe', level: 'warning', section: 'Probe');
+    expect(ErrorReporter.instance.inFlightForTests, 1);
 
+    // The delivery is settled once the client has read the answer.
     final watch = Stopwatch()..start();
-    while (!reportAnswered) {
-      if (watch.elapsed > const Duration(seconds: 3)) fail('the report did not reach the loopback sdk-sentry');
+    while (ErrorReporter.instance.inFlightForTests > 0) {
+      if (watch.elapsed > const Duration(seconds: 3)) fail('the report delivery did not settle');
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
-    // Let the client read the answer and settle the delivery.
-    await Future<void>.delayed(const Duration(milliseconds: 100));
 
+    expect(reportAnswered, isTrue);
     expect(reportRequests, 1);
     expect(senderCalls, 1);
     expect(d.pause, OutboxPause.network);

@@ -286,8 +286,8 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       // clearQueue() no longer stops a WRIMP send: let the last one finish
       // before the test ends, or its request outlives the test's clock.
-      for (var i = 0; i < 300; i++) {
-        if (GravityRepo.instance.outbox.isIdle) break;
+      for (var i = 0; !GravityRepo.instance.outbox.isIdle; i++) {
+        if (i == 300) fail('outbox not idle after 300 pumps');
         await tester.pump(const Duration(milliseconds: 20));
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       }

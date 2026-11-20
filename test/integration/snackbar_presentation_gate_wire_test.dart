@@ -709,7 +709,8 @@ Future<void> _driveFuture(WidgetTester tester, Future<void> Function() action) a
 /// does not stop a WRIMP send, and a request left running would outlive the
 /// test's clock.
 Future<void> _clearOutbox(WidgetTester tester) async {
-  for (var i = 0; i < 300 && !GravityRepo.instance.outbox.isIdle; i++) {
+  for (var i = 0; !GravityRepo.instance.outbox.isIdle; i++) {
+    if (i == 300) fail('outbox not idle after 300 pumps');
     await tester.pump(const Duration(milliseconds: 20));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
   }
