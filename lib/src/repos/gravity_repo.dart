@@ -397,22 +397,22 @@ class GravityRepo {
         await outbox.discard(reserved.id);
       }
 
-      // 'queued' is reported only once the entry is actually on disk, so it
-      // never claims a delivery that was never scheduled.
+      // A queued event is not reported: the outbox dispatcher reports what
+      // happens to the queue, not each event that went into it.
+      if (queued) return const CampaignIdsResponse(user: User());
       ErrorReporter.instance.report(
         message: ErrorReporter.messageForError(error),
-        level: queued ? 'warning' : errorLevel(error),
+        level: errorLevel(error),
         section: 'GravityRepo.event',
         stacktrace: stackTrace.toString(),
         tags: {
           'category': categorizeError(error),
           'endpoint': 'event',
-          'outcome': queued ? 'queued' : 'failed',
+          'outcome': 'failed',
         },
         cause: error,
       );
-      if (!queued) rethrow;
-      return const CampaignIdsResponse(user: User());
+      rethrow;
     }
   }
 

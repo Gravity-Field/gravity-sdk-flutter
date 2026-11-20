@@ -18,6 +18,14 @@ import 'content_ids_response.dart';
 class Api {
   final _dio = Dio();
 
+  /// Set to `true` in [RequestOptions.extra] of every `POST /event` and
+  /// of a deferred [triggerEventUrl]. [GravityInterceptor] sends no report
+  /// for such a request: each failure is not worth a report of its own, and
+  /// the outbox dispatcher reports what happens to the queue.
+  static const String queueReportsKey = 'gravity.queueReports';
+
+  static final dio.Options _queueReports = dio.Options(extra: const {queueReportsKey: true});
+
   String get baseUrl => GravitySDK.instance.proxyUrl ?? 'https://evs-01.gravityfield.ai/v2';
 
   /// Pauses between transient retry attempts. An empty list disables retries.
@@ -279,7 +287,7 @@ class Api {
     bool Function()? stopRetry,
   }) async {
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/event', data: body),
+      () => _dio.post('$baseUrl/event', data: body, options: _queueReports),
       signalSuccess: !deferred,
       retry: !deferred,
       stopRetry: stopRetry,
@@ -295,7 +303,10 @@ class Api {
     await _withRetry(
       () => _dio.get(
         url,
-        options: apiKey == null ? null : dio.Options(headers: {'Authorization': 'Bearer $apiKey'}),
+        options: dio.Options(
+          headers: apiKey == null ? null : {'Authorization': 'Bearer $apiKey'},
+          extra: deferred ? const {queueReportsKey: true} : null,
+        ),
       ),
       signalSuccess: false,
       retry: !deferred,

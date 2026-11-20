@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,14 +16,31 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/loopback_http_overrides.dart';
 
+class _InertTimer implements Timer {
+  bool _active = true;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => 0;
+
+  @override
+  void cancel() => _active = false;
+}
+
 void main() {
   final sdk = GravitySDK.instance;
   late HttpServer server;
   late int deadPort;
   final observed = <String>[];
+  final reports = <Map<String, dynamic>>[];
   final paths = <String>[];
+  var eventStatus = 200;
+  var visitStatus = 200;
   final originalRetryDelays = Api.retryDelays;
   final originalChooseBatchDelay = GravityRepo.chooseBatchDelay;
+  final originalTimerFactory = OutboxDispatcher.timerFactory;
   late String? originalProxyUrl;
   late HttpOverrides? originalOverrides;
 
@@ -45,6 +63,8 @@ void main() {
     OutboxDispatcher.lifecycleObserverEnabled = false;
     Api.retryDelays = const [];
     GravityRepo.chooseBatchDelay = Duration.zero;
+    // Queue retries happen only on explicit flushQueue() calls.
+    OutboxDispatcher.timerFactory = (_, _) => _InertTimer();
 
     final closed = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     deadPort = closed.port;
@@ -55,12 +75,15 @@ void main() {
       await request.drain<void>();
       paths.add(request.uri.path);
       final miss = request.uri.path.endsWith('/choose');
-      request.response.statusCode = miss ? 404 : 200;
+      final failedEvent = request.uri.path.endsWith('/event') && eventStatus != 200;
+      final failedVisit = request.uri.path.endsWith('/visit') && visitStatus != 200;
+      final failedStatus = failedEvent ? eventStatus : (failedVisit ? visitStatus : 200);
+      request.response.statusCode = miss ? 404 : failedStatus;
       request.response.headers.contentType = ContentType.json;
       request.response.write(
         jsonEncode(
-          miss
-              ? {'error': 'campaign not found'}
+          miss || failedStatus != 200
+              ? {'error': miss ? 'campaign not found' : 'server failure'}
               : {
                   'user': {'uid': 'rules-uid', 'ses': 'rules-session'},
                   'campaigns': [],
@@ -75,15 +98,26 @@ void main() {
   setUp(() async {
     await sdk.restoreUserId('rules-uid');
     observed.clear();
+    reports.clear();
     paths.clear();
-    ErrorReporter.observer = (section, payload) => observed.add('$section: ${payload['message']}');
+    eventStatus = 200;
+    visitStatus = 200;
+    ErrorReporter.instance.resetLaunchFingerprintsForTests();
+    ErrorReporter.observer = (section, payload) {
+      observed.add('$section: ${payload['message']}');
+      reports.add(payload);
+    };
   });
 
-  tearDown(() => ErrorReporter.observer = null);
+  tearDown(() async {
+    ErrorReporter.observer = null;
+    await sdk.clearQueue();
+  });
 
   tearDownAll(() async {
     await server.close(force: true);
     OutboxDispatcher.lifecycleObserverEnabled = true;
+    OutboxDispatcher.timerFactory = originalTimerFactory;
     Api.retryDelays = originalRetryDelays;
     GravityRepo.chooseBatchDelay = originalChooseBatchDelay;
     sdk.proxyUrl = originalProxyUrl;
@@ -120,5 +154,85 @@ void main() {
     );
     expect(paths, contains(endsWith('/choose')), reason: 'the request reached the server');
     expect(observed, isEmpty);
+  });
+
+  String dead() => 'http://127.0.0.1:$deadPort';
+
+  Iterable<Map<String, dynamic>> queuedReports() =>
+      reports.where((r) => (r['tags'] as Map)['outcome'] == 'queued');
+
+  test('sentry rule 5: an event that went to the queue sends no "queued" report', () async {
+    sdk.setOptions(proxyUrl: dead(), offlineQueue: const OfflineQueueSettings());
+    await sdk.triggerEventNoShow(events: [CustomEvent(type: 'q', name: 'q')], pageContext: ctx());
+    expect(await sdk.pendingDeliveries, 1);
+    expect(queuedReports(), isEmpty);
+  });
+
+  test('sentry rule 5: an event queued after a server error sends no "queued" report', () async {
+    eventStatus = 500;
+    sdk.setOptions(
+      proxyUrl: 'http://127.0.0.1:${server.port}',
+      offlineQueue: const OfflineQueueSettings(),
+    );
+    await sdk.triggerEventNoShow(events: [CustomEvent(type: 'q', name: 'q')], pageContext: ctx());
+    expect(paths, contains('/event'), reason: 'the request reached the server');
+    expect(await sdk.pendingDeliveries, 1);
+    expect(queuedReports(), isEmpty);
+    expect(observed.where((r) => r.startsWith('Api.')), isEmpty);
+  });
+
+  test('sentry rule 3/queue: five failed queue retries of /event with 500 send at most one report', () async {
+    sdk.setOptions(proxyUrl: dead(), offlineQueue: const OfflineQueueSettings());
+    await sdk.triggerEventNoShow(events: [CustomEvent(type: 'q', name: 'q')], pageContext: ctx());
+    expect(await sdk.pendingDeliveries, 1);
+
+    eventStatus = 500;
+    sdk.setOptions(proxyUrl: 'http://127.0.0.1:${server.port}');
+    for (var i = 1; i <= 5; i++) {
+      // Without the per-launch limit every retry could be reported again.
+      ErrorReporter.instance.resetLaunchFingerprintsForTests();
+      await sdk.flushQueue();
+      expect(paths.where((p) => p == '/event'), hasLength(i), reason: 'flush $i reached the server');
+      if (i < 5) expect(observed, isEmpty, reason: 'after retry $i');
+    }
+    // The fifth failure exhausts the attempts: the dispatcher drops the entry
+    // and reports that once.
+    expect(observed, hasLength(1), reason: '$observed');
+    expect(
+      observed.single,
+      matches(
+        RegExp(r'^OutboxDispatcher: Outbox entry dropped: rejected \(DioException \[badResponse\] POST \S+/event -> 500\)$'),
+      ),
+    );
+    expect(await sdk.pendingDeliveries, 0);
+  });
+
+  test('sentry rule 5: a failed online /event with the queue off sends one "failed" report and none from Api', () async {
+    eventStatus = 500;
+    sdk.setOptions(
+      proxyUrl: 'http://127.0.0.1:${server.port}',
+      offlineQueue: const OfflineQueueSettings(enabled: false),
+    );
+    await sdk.triggerEventNoShow(events: [CustomEvent(type: 'f', name: 'f')], pageContext: ctx());
+    expect(paths.where((p) => p == '/event'), hasLength(1));
+    expect(await sdk.pendingDeliveries, 0);
+    expect(observed.where((r) => r.startsWith('Api.')), isEmpty);
+    final fromRepo = reports.where((r) => (r['tags'] as Map)['section'] == 'GravityRepo.event').toList();
+    expect(fromRepo, hasLength(1), reason: '$observed');
+    expect((fromRepo.single['tags'] as Map)['outcome'], 'failed');
+  });
+
+  test('the queue flag leaves other requests alone: a 500 on /visit is reported once by the interceptor', () async {
+    visitStatus = 500;
+    sdk.setOptions(
+      proxyUrl: 'http://127.0.0.1:${server.port}',
+      offlineQueue: const OfflineQueueSettings(enabled: false),
+    );
+    await sdk.trackViewNoShow(pageContext: ctx());
+    expect(paths.where((p) => p == '/visit'), hasLength(1));
+    final fromApi = observed.where((r) => r.startsWith('Api.')).toList();
+    expect(fromApi, hasLength(1), reason: '$observed');
+    expect(fromApi.single, contains('POST'));
+    expect(fromApi.single, endsWith('/visit -> 500'));
   });
 }
