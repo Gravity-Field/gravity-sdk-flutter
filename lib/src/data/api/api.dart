@@ -261,7 +261,8 @@ class Api {
           }(),
       ],
       'user': user?.toJson() ?? <String, dynamic>{},
-      'ctx': context.toJson(),
+      // Only top-level null keys are dropped; /visit and /choose keep them.
+      'ctx': {...context.toJson()}..removeWhere((_, v) => v == null),
       'options': options.toJson(),
     };
     // Normalise nested objects (e.g. CartItem) into plain maps so the body can
