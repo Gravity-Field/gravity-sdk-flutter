@@ -9,7 +9,7 @@ Map<String, dynamic> _content({int? step}) => {
       'deliveryMethod': 'inline',
       'contentType': 'native',
       'variables': <String, dynamic>{},
-      if (step != null) 'step': step,
+      'step': ?step,
     };
 
 void main() {

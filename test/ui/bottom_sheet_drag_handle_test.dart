@@ -46,7 +46,7 @@ Campaign _campaign({
                           },
                         },
                       },
-                      if (dragHandle != null) 'dragHandle': dragHandle,
+                      'dragHandle': ?dragHandle,
                     },
                     'elements': [
                       for (var i = 0; i < textElements; i++)

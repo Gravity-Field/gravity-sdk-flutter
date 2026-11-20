@@ -7,7 +7,7 @@ Map<String, dynamic> _content(String id, {int? step, String method = 'inline'}) 
       'deliveryMethod': method,
       'contentType': 'native',
       'variables': <String, dynamic>{},
-      if (step != null) 'step': step,
+      'step': ?step,
     };
 
 Campaign _campaign(List<Map<String, dynamic>> contents) => Campaign.fromJson({

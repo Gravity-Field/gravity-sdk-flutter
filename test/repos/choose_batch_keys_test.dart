@@ -22,13 +22,13 @@ Map<String, dynamic> request({
   User? user,
   List<RtRule>? rules,
 }) => {
-  if (selector != null) 'selector': selector,
-  if (campaignId != null) 'campaignId': campaignId,
+  'selector': ?selector,
+  'campaignId': ?campaignId,
   'context': context ?? ctx(),
   'contentSettings': contentSettings,
   'options': options,
   'user': user,
-  if (rules != null) 'rules': rules,
+  'rules': ?rules,
 };
 
 void main() {

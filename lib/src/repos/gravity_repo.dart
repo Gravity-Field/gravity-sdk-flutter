@@ -192,7 +192,7 @@ class GravityRepo {
       'user': {
         ...(existing is Map<String, dynamic> ? existing : const <String, dynamic>{}),
         'uid': uid,
-        if (ses != null) 'ses': ses,
+        'ses': ?ses,
       },
     };
   }
@@ -507,7 +507,7 @@ class GravityRepo {
       'context': finalPageContext,
       'options': options,
       'contentSettings': contentSetting,
-      if (rules != null) 'rules': rules,
+      'rules': ?rules,
     };
 
     final response = await _chooseBatcher.schedule(requestData);
@@ -541,7 +541,7 @@ class GravityRepo {
       'context': finalPageContext,
       'options': options,
       'contentSettings': contentSetting,
-      if (rules != null) 'rules': rules,
+      'rules': ?rules,
     };
 
     final response = await _chooseBatcher.schedule(requestData);

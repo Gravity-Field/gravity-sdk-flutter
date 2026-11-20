@@ -55,7 +55,7 @@ Campaign _campaign({Map<String, dynamic>? dragHandle}) => Campaign.fromJson(
                       'container': {
                         'style': {'backgroundColor': '#ffffffff'},
                       },
-                      if (dragHandle != null) 'dragHandle': dragHandle,
+                      'dragHandle': ?dragHandle,
                     },
                     'elements': [
                       {

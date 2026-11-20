@@ -84,7 +84,7 @@ Map<String, dynamic> _content(
     'events': [
       {'type': 'close', 'urls': <String>[]},
     ],
-  if (step != null) 'step': step,
+  'step': ?step,
 };
 
 Campaign _campaign(List<Map<String, dynamic>> contents) => Campaign.fromJson(
