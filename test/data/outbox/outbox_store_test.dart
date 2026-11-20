@@ -320,6 +320,36 @@ void main() {
     expect((await readDiskOutbox()).first['attempts'], 3);
   });
 
+  test('row 15: adoptNamespace moves entries without a namespace and keeps their order', () async {
+    final store = newStore();
+    await store.append(entry('a', namespace: ''), maxEntries: 10);
+    await store.append(entry('b', namespace: 'other'), maxEntries: 10);
+    await store.append(entry('c'), maxEntries: 10);
+
+    await store.adoptNamespace('first');
+
+    expect(store.snapshot().map((e) => (e.id, e.namespace)), [('a', 'first'), ('b', 'other'), ('c', 'first')]);
+    expect(await outboxKeys(), {'gravity_outbox_v2:first:a', 'gravity_outbox_v2:other:b', 'gravity_outbox_v2:first:c'});
+    final reloaded = newStore();
+    await reloaded.load();
+    expect(reloaded.snapshot().map((e) => (e.id, e.namespace)), [('a', 'first'), ('b', 'other'), ('c', 'first')]);
+  });
+
+  test('row 15: an adopted entry whose old key stayed on disk loads once, with its namespace', () async {
+    final store = OutboxStore(prefs: _FailingRemovalPrefs(1));
+    await store.append(entry('a', namespace: ''), maxEntries: 10);
+    await store.adoptNamespace('first');
+    expect(await outboxKeys(), {'gravity_outbox_v2::a', 'gravity_outbox_v2:first:a'});
+
+    // The next launch.
+    final reloaded = newStore();
+    await reloaded.load();
+    expect(reloaded.snapshot().map((e) => (e.id, e.namespace)), [('a', 'first')]);
+    expect(await outboxKeys(), {'gravity_outbox_v2:first:a'}, reason: 'the stale copy is removed');
+    reloaded.reportUnreadable();
+    expect(sent.where((r) => r['level'] == 'error'), isEmpty, reason: 'a stale copy is not a lost entry');
+  });
+
   test('clear removes every queue key, including ones it could not read', () async {
     final valid = entry('valid');
     SharedPreferences.setMockInitialValues({

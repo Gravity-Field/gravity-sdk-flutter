@@ -69,6 +69,7 @@ class OutboxStore {
       rethrow;
     }
     final now = Clock.now();
+    // Keys removed below: unreadable values and stale duplicates.
     final unreadable = <String>[];
     final clamped = <OutboxEntry>[];
     for (final MapEntry(:key, :value) in stored.entries) {
@@ -93,11 +94,29 @@ class OutboxStore {
       _raiseHighWater(entry.sequence);
       _entries.add(entry);
     }
+    // An entry [adoptNamespace] moved whose old key could not be removed is
+    // on disk twice: keep the copy that has a namespace.
+    final byId = <String, OutboxEntry>{};
+    for (final entry in _entries) {
+      final other = byId[entry.id];
+      if (other != null && (other.namespace ?? '').isNotEmpty) {
+        unreadable.add(entry.storageKey);
+        continue;
+      }
+      if (other != null) unreadable.add(other.storageKey);
+      byId[entry.id] = entry;
+    }
+    if (byId.length != _entries.length) {
+      _entries
+        ..clear()
+        ..addAll(byId.values);
+    }
     _entries.sort(_fifo);
     _loaded = true;
     // Best effort and before any mutation can run: load() precedes them all.
     await _removeAll(unreadable);
     for (final entry in clamped) {
+      if (!_entries.contains(entry)) continue;
       try {
         await _write(entry);
       } catch (_) {
@@ -218,6 +237,26 @@ class OutboxStore {
       _entries
         ..addAll(migrated)
         ..sort(_fifo);
+    });
+  }
+
+  /// Moves entries without a namespace (saved before initialize() set an
+  /// api key) into [namespace], keeping their queue position. Each moved
+  /// entry is written under its new key before the old key goes; if that
+  /// removal fails, [load] keeps the copy with the namespace. Throws on a
+  /// failed write: the entries not moved yet stay as they are.
+  Future<void> adoptNamespace(String namespace) async {
+    assert(namespace.isNotEmpty);
+    await load();
+    await _serialized(() async {
+      for (final entry in List.of(_entries)) {
+        if ((entry.namespace ?? '').isNotEmpty) continue;
+        final adopted = entry.copyWith(namespace: namespace);
+        await _write(adopted);
+        final position = _entries.indexWhere((e) => e.id == entry.id);
+        if (position != -1) _entries[position] = adopted;
+        await _removeAll([entry.storageKey]);
+      }
     });
   }
 

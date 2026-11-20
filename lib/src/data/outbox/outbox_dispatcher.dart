@@ -21,6 +21,14 @@ class OutboxIdentityPersistenceFailure implements Exception {
   String toString() => 'Deferred identity persistence failed: $cause';
 }
 
+/// The api key or section changed while an entry was being sent: it belongs
+/// to another queue now and stays on disk as it is, for its own key.
+class OutboxNamespaceChanged implements Exception {
+  const OutboxNamespaceChanged();
+  @override
+  String toString() => 'Outbox namespace changed during delivery';
+}
+
 /// Drains ordinary entries FIFO. Modal retries have their own persisted retry
 /// times in the same store, so a failed WRIMP cannot block later entries. Wake-up signals: app start, return to foreground, any
 /// successful online request, a backoff timer, the queue being switched on,
@@ -41,11 +49,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
     required OfflineQueueSettings Function() settings,
     void Function(OutboxEntry entry)? onDropped,
     String Function()? namespace,
+    bool Function(OutboxEntry entry) Function()? modalFilter,
   }) : _store = store,
        _sender = sender,
        _settings = settings,
        _onDropped = onDropped,
-       _namespace = namespace ?? _noNamespace;
+       _namespace = namespace ?? _noNamespace,
+       _modalFilter = modalFilter;
 
   static String _noNamespace() => '';
 
@@ -69,8 +79,19 @@ class OutboxDispatcher with WidgetsBindingObserver {
   final OfflineQueueSettings Function() _settings;
 
   /// The queue new entries belong to ([outboxNamespace] of the current api
-  /// key and section), or `''` while it is not known yet.
+  /// key and section), or `''` while it is not known yet. Only entries of
+  /// this namespace are sent and counted; the others wait on disk for their
+  /// key to come back, or for their expiry.
   final String Function() _namespace;
+
+  /// The namespace of the first initialize ([start]): entries saved without
+  /// one belong to it.
+  String _firstNamespace = '';
+
+  /// Builds the test for modal WRIMP of the current queue. A WRIMP goes to
+  /// its frozen URL with the key it was shown under, so it follows that key,
+  /// not the section. Without one, WRIMP follow the namespace like the rest.
+  final bool Function(OutboxEntry entry) Function()? _modalFilter;
 
   final void Function(OutboxEntry entry)? _onDropped;
   Timer? _modalTimer;
@@ -151,7 +172,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
       // A queue left by 0.24.0–0.26.2 joins the namespace of the first
       // initialize; without one it waits for a later launch.
       final namespace = _namespace();
+      _firstNamespace = namespace;
       if (namespace.isNotEmpty) await _store.migrateLegacy(namespace);
+      await _adoptOrphans();
     } catch (error, stackTrace) {
       _reportStoreError('start', error, stackTrace);
     } finally {
@@ -200,7 +223,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       if (_epoch == epoch && persisted) await complete(entry.id);
       return true;
     } catch (error, stackTrace) {
-      if (_epoch != epoch) {
+      if (_epoch != epoch || error is OutboxNamespaceChanged) {
         _inFlight.remove(entry.id);
         return persisted;
       }
@@ -326,7 +349,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
       _pokeRequested = true;
       return;
     }
-    if (_nextEntry() == null) {
+    // Entries of other namespaces are never next, but a drain still has to
+    // run for their expiry.
+    if (_nextEntry() == null && !_anyExpired()) {
       _armModalTimer();
       return;
     }
@@ -399,6 +424,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       // says storage or network is back; otherwise a delivered entry would
       // return from disk on the next launch.
       await _store.sync();
+      await _adoptOrphans();
       poke();
     } catch (error, stackTrace) {
       _reportStoreError('flush', error, stackTrace);
@@ -435,12 +461,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
     }
   }
 
-  /// Entries on disk, including those the online path is sending right now.
+  /// Entries of the current namespace on disk, including those the online
+  /// path is sending right now.
   Future<int> get pendingCount async {
     try {
       await _store.load();
       _reportUnreadable();
-      return _store.length;
+      return _store.snapshot().where(_currentFilter()).length;
     } catch (error, stackTrace) {
       _reportStoreError('pendingCount', error, stackTrace);
       return 0;
@@ -455,11 +482,36 @@ class OutboxDispatcher with WidgetsBindingObserver {
     return null;
   }
 
-  /// Oldest eligible entry not owned by the online path; skip deferred WRIMP.
+  /// Tells whether an entry belongs to the current queue: its namespace is
+  /// the current one, or, saved without one, the first initialize's
+  /// ([_adoptOrphans] writes that down); a WRIMP asks [_modalFilter]. Built
+  /// once per pass over the queue.
+  bool Function(OutboxEntry entry) _currentFilter() {
+    final current = _namespace();
+    final orphansAreCurrent = _firstNamespace == current;
+    final modal = _modalFilter?.call();
+    return (entry) {
+      if (modal != null && entry.isModalImpression) return modal(entry);
+      final namespace = entry.namespace ?? '';
+      return namespace == current || (namespace.isEmpty && orphansAreCurrent);
+    };
+  }
+
+  /// Gives entries saved without a namespace the first initialize's, so they
+  /// are not sent with whichever key a later launch starts with.
+  Future<void> _adoptOrphans() async {
+    if (_firstNamespace.isEmpty) return;
+    if (!_store.snapshot().any((entry) => (entry.namespace ?? '').isEmpty)) return;
+    await _store.adoptNamespace(_firstNamespace);
+  }
+
+  /// Oldest eligible entry of the current namespace not owned by the online
+  /// path; skip deferred WRIMP.
   OutboxEntry? _nextEntry() {
     final now = Clock.now();
+    final isCurrent = _currentFilter();
     for (final entry in _store.snapshot()) {
-      if (_inFlight.contains(entry.id)) continue;
+      if (_inFlight.contains(entry.id) || !isCurrent(entry)) continue;
       if (entry.isModalImpression) {
         if (entry.isExpired(_settings().maxAge, now) ||
             _modalRetryOverrides.contains(entry.id) ||
@@ -474,6 +526,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
     return null;
   }
 
+  bool _anyExpired() {
+    final now = Clock.now();
+    final maxAge = _settings().maxAge;
+    return _store.snapshot().any((entry) => entry.isExpired(maxAge, now));
+  }
+
   void _wakeModalRetries() =>
       _modalRetryOverrides.addAll(_store.snapshot().where((entry) => entry.isModalImpression).map((entry) => entry.id));
 
@@ -484,8 +542,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _modalTimer = null;
     DateTime? earliest;
     final now = Clock.now();
+    final isCurrent = _currentFilter();
     for (final entry in _store.snapshot()) {
-      if (!entry.isModalImpression || _inFlight.contains(entry.id)) continue;
+      if (!entry.isModalImpression || _inFlight.contains(entry.id) || !isCurrent(entry)) continue;
       var retry = entry.modalRetryAt;
       if (retry == null) continue;
       final expiry = entry.createdAt.add(entry.effectiveMaxAge(_settings().maxAge));
@@ -548,6 +607,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
           // The queue was cleared while this was on the wire: nothing to
           // retry, and no pause for whatever gets queued next.
           if (epoch != _epoch) return;
+          // Not this queue's entry any more: no attempt, no pause, no drop.
+          if (error is OutboxNamespaceChanged) return;
           if (error is OutboxIdentityPersistenceFailure) {
             _scheduleRetry(RetryClass.transient);
             return;

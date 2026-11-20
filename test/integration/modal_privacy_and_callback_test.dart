@@ -12,6 +12,7 @@ import 'package:gravity_sdk/src/data/outbox/outbox_entry.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_store.dart';
 import 'package:gravity_sdk/src/data/prefs/prefs.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
+import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/content_events_service.dart';
 import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:gravity_sdk/src/utils/in_app_presentation_gate.dart';
@@ -142,7 +143,7 @@ void main() {
   );
 
   test(
-    'changed API key drops queued modal without HTTP and releases protection',
+    'changed API key keeps queued modal for its key without HTTP until it expires and releases protection',
     () async {
       final scope = GravityRepo.impressionScope(sdk.section, sdk.user);
       final gate = InAppPresentationGate.instance;
@@ -162,8 +163,31 @@ void main() {
       );
       await repo.outbox.flush();
       expect(requests.length, before);
-      expect(await repo.outbox.pendingCount, 0);
-      expect(repo.hasPendingImpression(scope, 'privacy-campaign'), isFalse);
+      expect(await repo.outbox.pendingCount, 0, reason: 'another key');
+      expect(repo.outbox.snapshot, hasLength(1), reason: 'kept for its key');
+      expect(repo.hasPendingImpression(scope, 'privacy-campaign'), isTrue, reason: 'protection holds');
+      expect(gate.owns(reservation), isTrue);
+
+      // Past the modal delivery window the entry expires: it is dropped as
+      // expired, and the drop releases its reservation.
+      final reports = <Map<String, dynamic>>[];
+      ErrorReporter.instance.resetLaunchFingerprintsForTests();
+      ErrorReporter.observer = (_, payload) => reports.add(payload);
+      addTearDown(() => ErrorReporter.observer = null);
+      final originalNow = Clock.now;
+      Clock.now = () => originalNow().add(OutboxEntry.modalDeliveryMaxAge + const Duration(seconds: 1));
+      try {
+        await repo.outbox.flush();
+      } finally {
+        Clock.now = originalNow;
+      }
+      await pumpEventQueue();
+      expect(requests.length, before);
+      expect(repo.outbox.snapshot, isEmpty);
+      expect(
+        reports.where((r) => (r['extra'] as Map?)?['reason'] == 'expired').map((r) => (r['extra'] as Map)['count']),
+        [1],
+      );
       expect(gate.owns(reservation), isFalse);
       expect(
         gate.reserve(
@@ -177,7 +201,7 @@ void main() {
   );
 
   test(
-    'restart with a different key drops the saved fingerprint without replay',
+    'restart with a different key keeps the modal for its key without replay',
     () async {
       await queue();
       repo.outbox.didChangeAppLifecycleState(AppLifecycleState.paused);
@@ -193,6 +217,8 @@ void main() {
         store: reloaded,
         sender: repo.sendOutboxEntry,
         settings: () => const OfflineQueueSettings(),
+        namespace: () => GravityRepo.queueNamespace(sdk.apiKey, sdk.section),
+        modalFilter: GravityRepo.currentModalFilter,
       );
       addTearDown(
         () => restarted.didChangeAppLifecycleState(AppLifecycleState.paused),
@@ -203,7 +229,38 @@ void main() {
       expect(await restarted.pendingCount, 0);
       final finalStore = OutboxStore(prefs: Prefs.forTesting());
       await finalStore.load();
-      expect(finalStore.isEmpty, isTrue);
+      expect(finalStore.length, 1, reason: 'kept on disk for its key until it expires');
+    },
+  );
+
+  test(
+    'a key change between the URLs of a WRIMP stops it and keeps it queued for its key',
+    () async {
+      final scope = GravityRepo.impressionScope(sdk.section, sdk.user);
+      status = 204;
+      holdResponse = Completer<void>();
+      final queued = repo.queueModalImpression(
+        urls: [url, '$url&part=2'],
+        scope: scope,
+        campaignId: 'privacy-campaign',
+        user: sdk.user,
+        section: sdk.section,
+        apiKey: sdk.apiKey,
+      );
+      await waitFor(() => requests.isNotEmpty);
+      await sdk.initialize(
+        apiKey: 'changed-key',
+        section: 'private-section',
+        logLevel: LogLevel.none,
+      );
+      holdResponse!.complete();
+      expect(await queued, isTrue);
+
+      expect(requests, ['Bearer private-api-key'], reason: 'the second URL is not sent with the new key');
+      final stored = repo.outbox.snapshot.single;
+      expect(stored.attempts, 0, reason: 'not a failed attempt');
+      expect(stored.body!.containsKey('retryAt'), isFalse, reason: 'no retry scheduled');
+      expect(repo.hasPendingImpression(scope, 'privacy-campaign'), isTrue);
     },
   );
 

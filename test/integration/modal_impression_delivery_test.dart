@@ -131,6 +131,7 @@ void main() {
         reloaded.snapshot().single.body!.containsKey('user'),
         isFalse,
       );
+      // A WRIMP follows its key, not the section: it still goes out.
       await sdk.initialize(
         apiKey: 'original-key',
         section: 'new-section',
@@ -142,6 +143,8 @@ void main() {
         store: reloaded,
         sender: repo.sendOutboxEntry,
         settings: () => const OfflineQueueSettings(),
+        namespace: () => GravityRepo.queueNamespace(sdk.apiKey, sdk.section),
+        modalFilter: GravityRepo.currentModalFilter,
       );
       await restarted.start();
       await restarted.flush();

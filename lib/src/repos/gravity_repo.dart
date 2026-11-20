@@ -61,6 +61,7 @@ class GravityRepo {
     sender: sendOutboxEntry,
     settings: () => GravitySDK.instance.offlineQueue,
     namespace: () => queueNamespace(GravitySDK.instance.apiKey, GravitySDK.instance.section),
+    modalFilter: currentModalFilter,
     onDropped: (entry) {
       if (!entry.isModalImpression) return;
       final scope = entry.body?['scope'];
@@ -78,15 +79,42 @@ class GravityRepo {
   static String queueNamespace(String apiKey, String section) =>
       apiKey.isEmpty ? '' : outboxNamespace(apiKey, section);
 
+  /// Builds the test for WRIMP of the current api key: a WRIMP follows the
+  /// key it was shown under, whatever the section. One without a fingerprint
+  /// counts as current, so the send rejects and drops it.
+  static bool Function(OutboxEntry entry) currentModalFilter() {
+    final current = _fingerprint(GravitySDK.instance.apiKey);
+    return (entry) {
+      final fingerprint = entry.body?['apiKeyFingerprint'];
+      return fingerprint is! String || fingerprint == current;
+    };
+  }
+
   /// Sends one persisted entry. Responses are used only as a success signal:
   /// campaigns are ignored.
+  ///
+  /// The dispatcher picked the entry for the api key and section current
+  /// now; if initialize() changes either while the send waits (for a session,
+  /// for storage), [OutboxNamespaceChanged] stops it before the next request,
+  /// and the key captured here goes out explicitly, so a change between that
+  /// check and the request cannot send the entry with another key.
   Future<void> sendOutboxEntry(OutboxEntry entry) async {
     // Queue generation this delivery belongs to; a clearQueue() bumps it and
     // everything below must stop rather than send what was just dropped.
     final epoch = outbox.epoch;
+    final apiKey = GravitySDK.instance.apiKey;
+    final namespace = queueNamespace(apiKey, GravitySDK.instance.section);
+    final stored = entry.namespace ?? '';
+    void checkNamespace() {
+      if ((stored.isNotEmpty && stored != namespace) ||
+          queueNamespace(GravitySDK.instance.apiKey, GravitySDK.instance.section) != namespace) {
+        throw const OutboxNamespaceChanged();
+      }
+    }
+
     switch (entry.kind) {
       case OutboxKind.event:
-        await _sendDeferredEvent(entry, epoch);
+        await _sendDeferredEvent(entry, epoch, apiKey, checkNamespace);
       case OutboxKind.engagement:
         if (entry.isModalImpression) {
           final body = entry.body!;
@@ -103,11 +131,12 @@ class GravityRepo {
             // Never keep or restore a credential from disk. Recheck before
             // each URL because initialize() can change the key during a send.
             final apiKey = GravitySDK.instance.apiKey;
-            if (body['apiKeyFingerprint'] != _fingerprint(apiKey)) {
-              throw const FormatException(
-                'Modal impression API key changed or fingerprint missing',
-              );
+            final fingerprint = body['apiKeyFingerprint'];
+            if (fingerprint is! String) {
+              throw const FormatException('Modal impression fingerprint missing');
             }
+            // Shown under another key: it stays queued for that key.
+            if (fingerprint != _fingerprint(apiKey)) throw const OutboxNamespaceChanged();
             await _api.triggerEventUrl(url, deferred: true, apiKey: apiKey);
           }
           if (outbox.epoch != epoch) return;
@@ -117,7 +146,8 @@ class GravityRepo {
             token: body['reservationToken'] as String? ?? '',
           );
         } else {
-          await _api.triggerEventUrl(entry.url!, deferred: true);
+          checkNamespace();
+          await _api.triggerEventUrl(entry.url!, deferred: true, apiKey: apiKey);
         }
       case OutboxKind.visit:
         throw UnsupportedError('visit entries are not delivered by this version');
@@ -126,10 +156,23 @@ class GravityRepo {
 
   /// Reuses main session initialization only while this queued anonymous
   /// event still belongs to the same persisted and process-local owner.
-  Future<void> _sendDeferredEvent(OutboxEntry entry, int epoch) async {
+  /// [apiKey] is sent with every request; [checkNamespace] throws
+  /// [OutboxNamespaceChanged] when the entry no longer belongs to the current
+  /// queue and runs before each of them.
+  Future<void> _sendDeferredEvent(
+    OutboxEntry entry,
+    int epoch,
+    String apiKey,
+    void Function() checkNamespace,
+  ) async {
     final body = entry.body!;
+    Future<CampaignIdsResponse> post(Map<String, dynamic> body) {
+      checkNamespace();
+      return _api.postEventBody(body, deferred: true, apiKey: apiKey);
+    }
+
     if (_hasIdentity(body['user'])) {
-      await _api.postEventBody(body, deferred: true);
+      await post(body);
       return;
     }
     final sessionGeneration = _sessionManager.generation;
@@ -140,9 +183,11 @@ class GravityRepo {
     final token = sameOwner() ? await _sessionManager.readEventLifetime() : null;
     if (outbox.epoch != epoch) return;
     if (!sameOwner() || token == null || token != entry.eventLifetime) {
-      await _api.postEventBody(body, deferred: true);
+      await post(body);
       return;
     }
+    // Before this event can become the session's first request.
+    checkNamespace();
     final ownership = _SessionOwnership(
       _startSessionInitializationIfFirst(null), sessionGeneration,
     );
@@ -154,9 +199,22 @@ class GravityRepo {
       }
       if (!sameOwner()) {
         _releaseSessionOwnership(ownership);
-        await _api.postEventBody(body, deferred: true);
+        await post(body);
         return;
       }
+      void checkNamespaceOwned() {
+        try {
+          checkNamespace();
+        } on OutboxNamespaceChanged {
+          // Not this queue's event any more: the session is not its to set up.
+          _releaseSessionOwnership(ownership);
+          rethrow;
+        }
+      }
+
+      // The session it waited for may have ended under another key: its
+      // identity must not be written onto this entry.
+      checkNamespaceOwned();
       var resolved = _withIdentity(body, user);
       if (!identical(resolved, body)) {
         await _sessionManager.bindEventLifetime(
@@ -171,7 +229,8 @@ class GravityRepo {
         }
         resolved = outbox.snapshot.where((e) => e.id == entry.id).firstOrNull?.body ?? body;
       }
-      final response = await _api.postEventBody(resolved, deferred: true);
+      checkNamespaceOwned();
+      final response = await post(resolved);
       if (sameOwner()) {
         await _finalizeSession(null, response.user, ownership.completer, sessionGeneration);
       } else {

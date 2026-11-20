@@ -280,14 +280,19 @@ class Api {
 
   /// Sends a body produced by [buildEventBody]. [deferred] is used by the
   /// outbox: no transient retry (the outbox has its own backoff) and no
-  /// success signal (it would re-trigger the outbox).
+  /// success signal (it would re-trigger the outbox). [apiKey], when given,
+  /// is sent instead of the current one.
   Future<CampaignIdsResponse> postEventBody(
     Map<String, dynamic> body, {
     bool deferred = false,
     bool Function()? stopRetry,
+    String? apiKey,
   }) async {
+    final options = apiKey == null
+        ? _queueReports
+        : _queueReports.copyWith(headers: {'Authorization': 'Bearer $apiKey'});
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/event', data: body, options: _queueReports),
+      () => _dio.post('$baseUrl/event', data: body, options: options),
       signalSuccess: !deferred,
       retry: !deferred,
       stopRetry: stopRetry,
