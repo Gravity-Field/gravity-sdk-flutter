@@ -409,6 +409,7 @@ class GravityRepo {
           'endpoint': 'event',
           'outcome': queued ? 'queued' : 'failed',
         },
+        cause: error,
       );
       if (!queued) rethrow;
       return const CampaignIdsResponse(user: User());
@@ -477,6 +478,7 @@ class GravityRepo {
         section: 'GravityRepo.visit',
         stacktrace: stackTrace.toString(),
         tags: {'category': categorizeError(error), 'endpoint': 'visit'},
+        cause: error,
       );
       rethrow;
     }
@@ -593,6 +595,7 @@ class GravityRepo {
         section: 'GravityRepo.getContentByGroup',
         stacktrace: stackTrace.toString(),
         tags: {'category': categorizeError(error), 'endpoint': 'choose'},
+        cause: error,
       );
       rethrow;
     }
@@ -668,6 +671,7 @@ class GravityRepo {
           stacktrace: stackTrace.toString(),
           extra: {'url': url},
           tags: {'category': 'tracking'},
+          cause: e,
         );
       }
     }
@@ -951,6 +955,7 @@ class GravityRepo {
         section: 'GravityRepo._executeChooseBatch',
         stacktrace: stackTrace.toString(),
         tags: {'category': categorizeError(error), 'endpoint': 'choose'},
+        cause: error,
       );
       rethrow;
     }
@@ -1112,6 +1117,7 @@ class GravityRepo {
         section: 'GravityRepo.getContentBySelectorWithDetails',
         stacktrace: stackTrace.toString(),
         tags: {'category': categorizeError(error), 'endpoint': 'choose'},
+        cause: error,
       );
       rethrow;
     }
@@ -1158,6 +1164,7 @@ class GravityRepo {
         section: 'GravityRepo.getContentByCampaignIdWithDetails',
         stacktrace: stackTrace.toString(),
         tags: {'category': categorizeError(error), 'endpoint': 'choose'},
+        cause: error,
       );
       rethrow;
     }

@@ -327,6 +327,7 @@ class SessionManager {
       section: 'SessionManager.saveUser',
       stacktrace: stackTrace.toString(),
       tags: const {'category': 'session'},
+      cause: error,
     );
   }
 

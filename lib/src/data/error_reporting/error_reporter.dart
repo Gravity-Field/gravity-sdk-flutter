@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'diagnostic_url_sanitizer.dart';
+import 'report_policy.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -114,6 +115,10 @@ class ErrorReporter {
   /// passes, every http(s) URL in the report loses its query, fragment and
   /// credentials before anything else sees it: those are where user ids,
   /// tokens and tracking parameters travel.
+  ///
+  /// [cause] is the error being reported, if any. [reportVerdictFor] decides
+  /// what happens to it: network failures, HTTP 499 and 404 on `/choose` are
+  /// not reported, and a TLS failure becomes one constant warning per launch.
   void report({
     required String message,
     required String level,
@@ -121,10 +126,26 @@ class ErrorReporter {
     String? stacktrace,
     Map<String, dynamic>? extra,
     Map<String, String>? tags,
+    Object? cause,
   }) {
     // No transport or test sink can consume this report. Avoid platform work
     // and timeout timers in a widget zone that is about to be disposed.
     if (disableNetworkForTests && sendOverride == null && observer == null) return;
+    switch (_verdictFor(cause)) {
+      case ReportVerdict.send:
+        break;
+      case ReportVerdict.skip:
+        return;
+      case ReportVerdict.tlsOncePerLaunch:
+        // A constant type: the per-launch limit lets one through.
+        return report(
+          message: 'TLS handshake failed',
+          level: 'warning',
+          section: 'Network.tls',
+          extra: _tlsExtra(cause!),
+          tags: const {'category': 'network'},
+        );
+    }
     String? admittedFingerprint;
     try {
       final cleanSection = _sanitizeUrls(section);
@@ -187,6 +208,28 @@ class ErrorReporter {
         _launchFingerprints.remove(unsettled);
       }
     }
+  }
+
+  /// [reportVerdictFor] for [cause]; [ReportVerdict.send] when there is no
+  /// cause or the policy itself fails, so a report is never lost to it.
+  static ReportVerdict _verdictFor(Object? cause) {
+    if (cause == null) return ReportVerdict.send;
+    try {
+      return reportVerdictFor(cause);
+    } catch (_) {
+      return ReportVerdict.send;
+    }
+  }
+
+  /// Where the TLS failure happened, for the one warning of the launch. The
+  /// url loses its query in [report]; the fingerprint does not include it.
+  static Map<String, dynamic> _tlsExtra(Object cause) {
+    if (cause is! DioException) return {'error': cause.runtimeType.toString()};
+    String? url;
+    try {
+      url = cause.requestOptions.uri.toString();
+    } catch (_) {}
+    return {'url': url, 'dioType': cause.type.name};
   }
 
   static final RegExp _uuid = RegExp(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}');
@@ -303,6 +346,7 @@ class ErrorReporter {
         'dioType': error.type.name,
       },
       tags: {'category': 'network'},
+      cause: error,
     );
   }
 

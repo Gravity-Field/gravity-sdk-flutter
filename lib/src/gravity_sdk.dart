@@ -1170,6 +1170,7 @@ class GravitySDK {
       stacktrace: stackTrace.toString(),
       extra: extra,
       tags: {'category': categorizeError(error)},
+      cause: error,
     );
   }
 
@@ -1356,6 +1357,7 @@ class GravitySDK {
         stacktrace: stackTrace.toString(),
         extra: {'deliveryMethod': content.deliveryMethod.name},
         tags: {'category': 'ui'},
+        cause: e,
       );
     }
   }

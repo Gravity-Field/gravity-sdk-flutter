@@ -83,6 +83,7 @@ class ContentEventsService {
             section: 'ContentEventsService.modalVisibleImpression',
             stacktrace: stackTrace.toString(),
             tags: const {'category': 'tracking'},
+            cause: error,
           );
         }
       },
@@ -177,6 +178,7 @@ class ContentEventsService {
         section: 'ContentEventsService.sendContentClick',
         stacktrace: stackTrace.toString(),
         tags: {'category': 'tracking'},
+        cause: e,
       );
     }
   }
@@ -220,6 +222,7 @@ class ContentEventsService {
         section: 'ContentEventsService._trackEvent',
         stacktrace: stackTrace.toString(),
         tags: {'category': 'tracking'},
+        cause: e,
       );
     }
   }

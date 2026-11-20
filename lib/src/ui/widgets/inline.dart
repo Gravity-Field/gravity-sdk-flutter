@@ -104,6 +104,7 @@ class _GravityInlineWidgetState extends State<GravityInlineWidget> {
         stacktrace: stackTrace.toString(),
         extra: {'selector': widget.selector},
         tags: {'category': 'ui'},
+        cause: e,
       );
       _setFailureState();
     }

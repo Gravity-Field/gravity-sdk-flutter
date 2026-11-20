@@ -106,6 +106,7 @@ abstract class SnackBarContent {
           section: 'SnackBarContent.show',
           stacktrace: stackTrace.toString(),
           tags: const {'category': 'ui'},
+          cause: error,
         );
       }
     });

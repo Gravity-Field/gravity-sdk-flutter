@@ -113,6 +113,7 @@ class OnClickHandler {
         stacktrace: stackTrace.toString(),
         extra: {'action': onClick.action.name},
         tags: {'category': 'ui'},
+        cause: e,
       );
     }
   }

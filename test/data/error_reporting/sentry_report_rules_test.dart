@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
+import 'package:gravity_sdk/src/data/error_reporting/report_policy.dart';
 import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -121,5 +124,140 @@ void main() {
     expect(ErrorReporter.fingerprintFor('s', 'id 3f2b9c1d-0a4e-4b8f-9c3d-1e2f3a4b5c6d'), 's|id <id>');
     expect(ErrorReporter.fingerprintFor('s', 'GET /x -> 400'), 's|GET /x -> 4xx');
     expect(ErrorReporter.fingerprintFor('s', 'GET /x -> no response'), 's|GET /x -> no response');
+  });
+
+  DioException dio(DioExceptionType type, {Object? error, String path = 'https://api.gravityfield.ai/v2/visit'}) =>
+      DioException(requestOptions: RequestOptions(path: path), type: type, error: error);
+
+  DioException dioStatus(int status, {String path = 'https://api.gravityfield.ai/v2/visit'}) {
+    final request = RequestOptions(path: path);
+    return DioException(
+      requestOptions: request,
+      response: Response<void>(requestOptions: request, statusCode: status),
+      type: DioExceptionType.badResponse,
+    );
+  }
+
+  group('reportVerdictFor', () {
+    final cases = <String, (Object, ReportVerdict)>{
+      'SocketException': (const SocketException('x'), ReportVerdict.skip),
+      'connectionError': (dio(DioExceptionType.connectionError), ReportVerdict.skip),
+      'connectionTimeout': (dio(DioExceptionType.connectionTimeout), ReportVerdict.skip),
+      'sendTimeout': (dio(DioExceptionType.sendTimeout), ReportVerdict.skip),
+      'receiveTimeout': (dio(DioExceptionType.receiveTimeout), ReportVerdict.skip),
+      'unknown wrapping HttpException': (
+        dio(DioExceptionType.unknown, error: const HttpException('Connection closed')),
+        ReportVerdict.skip,
+      ),
+      'HTTP 499': (dioStatus(499), ReportVerdict.skip),
+      'HTTP 404 on /v2/choose': (
+        dioStatus(404, path: 'https://api.gravityfield.ai/v2/choose'),
+        ReportVerdict.skip,
+      ),
+      'HTTP 404 on /v2/event': (
+        dioStatus(404, path: 'https://api.gravityfield.ai/v2/event'),
+        ReportVerdict.send,
+      ),
+      'HTTP 500 on /v2/choose': (
+        dioStatus(500, path: 'https://api.gravityfield.ai/v2/choose'),
+        ReportVerdict.send,
+      ),
+      'badCertificate': (dio(DioExceptionType.badCertificate), ReportVerdict.tlsOncePerLaunch),
+      'unknown wrapping HandshakeException': (
+        dio(DioExceptionType.unknown, error: const HandshakeException('bad')),
+        ReportVerdict.tlsOncePerLaunch,
+      ),
+      'HandshakeException': (const HandshakeException('bad'), ReportVerdict.tlsOncePerLaunch),
+      'StateError': (StateError('x'), ReportVerdict.send),
+    };
+    for (final MapEntry(key: name, value: (error, verdict)) in cases.entries) {
+      test('$name -> ${verdict.name}', () => expect(reportVerdictFor(error), verdict));
+    }
+  });
+
+  test('isTlsFailure recognises TLS directly, wrapped and as badCertificate', () {
+    expect(isTlsFailure(const HandshakeException('x')), isTrue);
+    expect(isTlsFailure(const TlsException('x')), isTrue);
+    expect(isTlsFailure(dio(DioExceptionType.unknown, error: const TlsException('x'))), isTrue);
+    expect(isTlsFailure(dio(DioExceptionType.badCertificate)), isTrue);
+    expect(isTlsFailure(const SocketException('x')), isFalse);
+    expect(isTlsFailure(dio(DioExceptionType.connectionError)), isFalse);
+  });
+
+  test('sentry rule 1: network failures are never reported', () {
+    for (final e in [
+      dio(DioExceptionType.unknown, error: const SocketException('x')),
+      dio(DioExceptionType.connectionError),
+      dio(DioExceptionType.receiveTimeout),
+      dioStatus(499),
+    ]) {
+      ErrorReporter.instance.reportDioError(error: e, section: 'Api./v2/visit');
+    }
+    ErrorReporter.instance.report(
+      message: 'SocketException: x',
+      level: 'error',
+      section: 'GravityRepo.visit',
+      cause: const SocketException('x'),
+    );
+    expect(sent, isEmpty);
+  });
+
+  test('sentry rule 1: TLS failures send one warning per launch', () {
+    for (var i = 0; i < 3; i++) {
+      ErrorReporter.instance.reportDioError(
+        error: dio(DioExceptionType.badCertificate, path: 'https://api.gravityfield.ai/v2/choose?i=$i'),
+        section: 'Api./v2/choose',
+      );
+    }
+    for (var i = 0; i < 2; i++) {
+      ErrorReporter.instance.report(
+        message: 'handshake $i',
+        level: 'error',
+        section: 'GravityRepo.visit',
+        cause: dio(DioExceptionType.unknown, error: const HandshakeException('bad')),
+      );
+    }
+    final report = sent.single;
+    expect(report['message'], 'TLS handshake failed');
+    expect(report['level'], 'warning');
+    expect(report['tags'], {'category': 'network', 'section': 'Network.tls'});
+    expect(report['extra'], {'url': 'https://api.gravityfield.ai/v2/choose', 'dioType': 'badCertificate'});
+  });
+
+  test('a policy that throws does not drop the report', () {
+    // A 404 makes the policy read requestOptions.uri, which this path breaks.
+    final broken = dioStatus(404, path: 'http://[::1/choose');
+    expect(() => reportVerdictFor(broken), throwsFormatException);
+    expect(
+      () => ErrorReporter.instance.report(
+        message: 'broken request',
+        level: 'warning',
+        section: 'GravityRepo._executeChooseBatch',
+        cause: broken,
+      ),
+      returnsNormally,
+    );
+    expect(sent.single['message'], 'broken request');
+  });
+
+  test('sentry rule 2: 404 on /choose is not reported', () {
+    ErrorReporter.instance.reportDioError(
+      error: dioStatus(404, path: 'https://api.gravityfield.ai/v2/choose'),
+      section: 'Api./v2/choose',
+    );
+    expect(sent, isEmpty);
+  });
+
+  test('sentry rule 2: 404 on another endpoint is still reported', () {
+    ErrorReporter.instance.reportDioError(
+      error: dioStatus(404, path: 'https://api.gravityfield.ai/v2/visit'),
+      section: 'Api./v2/visit',
+    );
+    expect(sent, hasLength(1));
+  });
+
+  test('a report without a cause is sent as before', () {
+    report('Plain failure');
+    expect(sent, hasLength(1));
   });
 }

@@ -72,6 +72,7 @@ class ProductEventsService {
         section: 'ProductEventsService._trackEvent',
         stacktrace: stackTrace.toString(),
         tags: {'category': 'tracking'},
+        cause: e,
       );
     }
   }

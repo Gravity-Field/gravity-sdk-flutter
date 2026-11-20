@@ -50,7 +50,8 @@ void main() {
             ErrorReporter.instance.reportDioError(
               error: DioException(
                 requestOptions: RequestOptions(path: input),
-                type: DioExceptionType.connectionError,
+                // Not a network failure, which sentry rule 1 never reports.
+                type: DioExceptionType.unknown,
               ),
               section: 'encoded',
             );

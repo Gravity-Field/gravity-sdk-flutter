@@ -143,12 +143,13 @@ void main() {
       ErrorReporter.instance.reportDioError(
         error: DioException(
           requestOptions: RequestOptions(method: 'GET', path: 'http://127.0.0.1:1/pixel?x=1'),
-          type: DioExceptionType.connectionError,
+          // Not a network failure, which sentry rule 1 never reports.
+          type: DioExceptionType.unknown,
         ),
         section: 'Api.http://127.0.0.1:1/pixel?x=1',
       );
 
-      expect(sent.single['message'], 'DioException [connectionError] GET http://127.0.0.1:1/pixel -> no response');
+      expect(sent.single['message'], 'DioException [unknown] GET http://127.0.0.1:1/pixel -> no response');
       expect((sent.single['tags'] as Map)['section'], 'Api.http://127.0.0.1:1/pixel');
     });
   });
@@ -158,14 +159,14 @@ void main() {
     ErrorReporter.instance.reportDioError(
       error: DioException(
         requestOptions: RequestOptions(method: 'GET', path: url),
-        type: DioExceptionType.connectionError,
+        type: DioExceptionType.unknown,
       ),
       section: 'Api.$url',
     );
 
     final payload = sent.single;
     expect(jsonEncode(payload), isNot(contains('ipv6-query-uid')));
-    expect(payload['message'], 'DioException [connectionError] GET http://[::1]:8080/pixel -> no response');
+    expect(payload['message'], 'DioException [unknown] GET http://[::1]:8080/pixel -> no response');
     expect((payload['extra'] as Map)['url'], 'http://[::1]:8080/pixel');
     expect((payload['tags'] as Map)['section'], 'Api.http://[::1]:8080/pixel');
   });

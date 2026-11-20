@@ -44,6 +44,7 @@ class DeviceUtils {
         section: 'DeviceUtils.getDevice',
         stacktrace: stackTrace.toString(),
         tags: {'category': 'device'},
+        cause: e,
       );
       rethrow;
     }
