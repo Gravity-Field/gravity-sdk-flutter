@@ -361,7 +361,12 @@ class ErrorReporter {
     return error.toString();
   }
 
-  String _sanitizeBounded(String text, int maxLength) =>
+  /// [messageForError] for a value that goes into `extra`: URLs sanitized
+  /// and the length bounded the same way as a report message.
+  static String boundedErrorDescription(Object error) =>
+      _sanitizeBounded(messageForError(error), _maxMessageLength);
+
+  static String _sanitizeBounded(String text, int maxLength) =>
       _truncate(DiagnosticUrlSanitizer.sanitize(text, inputBound: maxLength * 10), maxLength);
 
   static String _sanitizeUrls(String text) => DiagnosticUrlSanitizer.sanitize(text);
@@ -398,7 +403,7 @@ class ErrorReporter {
     return value;
   }
 
-  String _truncate(String value, int maxLength) {
+  static String _truncate(String value, int maxLength) {
     if (value.length <= maxLength) return value;
     return '${value.substring(0, maxLength - 3)}...';
   }

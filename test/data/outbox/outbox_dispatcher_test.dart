@@ -172,7 +172,7 @@ void main() {
     await d.flush();
     expect(reports, isNotEmpty);
     expect(jsonEncode(reports), isNot(contains('BODY_SECRET')));
-    expect(reports.any((r) => r['message'].toString().contains('400')), isTrue);
+    expect(reports.any((r) => (r['extra'] as Map)['error'].toString().contains('-> 400')), isTrue);
   });
 
   test('start drains persisted entries in FIFO order', () async {

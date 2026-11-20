@@ -172,13 +172,17 @@ class OutboxDispatcher with WidgetsBindingObserver {
         return persisted;
       }
       if (persisted) {
+        final drops = _Drops();
         try {
-          await _deferModal(entry, error, stackTrace);
+          await _deferModal(entry, error, stackTrace, drops);
         } catch (storeError, storeTrace) {
           _reportStoreError('modalRetry', storeError, storeTrace);
+        } finally {
+          _reportAll(drops);
         }
       } else if (classifyError(error) == RetryClass.permanent) {
-        _reportDropped(entry, 'rejected', error, stackTrace);
+        _dropped(entry);
+        _reportDrops('rejected', [entry], error: error, stackTrace: stackTrace);
       } else {
         _reportStoreError('modalBestEffort', error, stackTrace);
       }
@@ -189,16 +193,14 @@ class OutboxDispatcher with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _deferModal(OutboxEntry entry, Object error, StackTrace stackTrace) async {
+  /// A failed WRIMP send: schedule its own retry, or drop it into [drops]
+  /// when it is rejected or past its delivery window.
+  Future<void> _deferModal(OutboxEntry entry, Object error, StackTrace stackTrace, _Drops drops) async {
     if (_storedEntry(entry.id) == null) return;
     final expired = entry.isExpired(_settings().maxAge, Clock.now());
     if (classifyError(error) == RetryClass.permanent || expired) {
-      _reportDropped(
-        entry,
-        expired ? 'expired' : 'rejected',
-        error,
-        stackTrace,
-      );
+      _dropped(entry);
+      drops.add(expired ? 'expired' : 'rejected', entry, error: error, stackTrace: stackTrace);
       await _store.removeById(entry.id);
       return;
     }
@@ -272,9 +274,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
               stillWanted: precondition,
             );
       if (dropped == null) return false;
-      for (final e in dropped) {
-        _reportDropped(e, 'overflow');
-      }
+      dropped.forEach(_dropped);
+      if (dropped.isNotEmpty) _reportDrops('overflow', dropped);
       return !dropped.any((e) => e.id == entry.id);
     } catch (error, stackTrace) {
       _reportStoreError(section, error, stackTrace);
@@ -466,16 +467,21 @@ class OutboxDispatcher with WidgetsBindingObserver {
     // after a delivery may leave the entry queued and send it twice, which is
     // a very different problem from a queue that cannot be read at all.
     var phase = 'prune';
+    // Every drop of this pass, reported as one summary per reason when the
+    // pass ends, however it ends: a failing write cannot swallow it.
+    final drops = _Drops();
     try {
       await _store.sync();
       final expired = await _store.pruneExpired(maxAge: _settings().maxAge, now: Clock.now());
       for (final e in expired) {
-        _reportDropped(e, 'expired');
+        _dropped(e);
+        drops.add('expired', e);
       }
       // A limit lowered after the queue was loaded applies to it as well.
       final overflow = await _store.pruneOverflow(maxEntries: _settings().maxEntries);
       for (final e in overflow) {
-        _reportDropped(e, 'overflow');
+        _dropped(e);
+        drops.add('overflow', e);
       }
 
       while (true) {
@@ -486,12 +492,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
         // A slow delivery ahead of it may have aged this entry past maxAge.
         if (entry.isExpired(_settings().maxAge, Clock.now())) {
-          _reportDropped(entry, 'expired');
+          _dropped(entry);
+          drops.add('expired', entry);
           await _store.removeById(entry.id);
           continue;
         }
 
-        // Only the send is classified; every drop is reported before the store
+        // Only the send is classified; every drop is recorded before the store
         // is touched, so a failing write cannot swallow the report.
         _modalRetryOverrides.remove(entry.id);
         _sendAttempts++;
@@ -507,7 +514,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
             return;
           }
           if (entry.isModalImpression) {
-            await _deferModal(entry, error, stackTrace);
+            await _deferModal(entry, error, stackTrace, drops);
             continue;
           }
           switch (classifyError(error)) {
@@ -521,7 +528,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
               final current = _storedEntry(entry.id) ?? entry;
               final updated = current.copyWith(attempts: current.attempts + 1);
               if (updated.attempts >= maxServerAttempts) {
-                _reportDropped(updated, 'rejected', error, stackTrace);
+                _dropped(updated);
+                drops.add('rejected', updated, error: error, stackTrace: stackTrace);
                 await _store.removeById(entry.id);
                 continue;
               }
@@ -530,7 +538,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
               _scheduleRetry(RetryClass.server);
               return;
             case RetryClass.permanent:
-              _reportDropped(entry, 'rejected', error, stackTrace);
+              _dropped(entry);
+              drops.add('rejected', entry, error: error, stackTrace: stackTrace);
               await _store.removeById(entry.id);
               continue;
           }
@@ -545,6 +554,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
     } catch (error, stackTrace) {
       // Storage is unavailable: stop this drain instead of spinning on it.
       _reportStoreError('drain', error, stackTrace, extra: {'phase': phase});
+    } finally {
+      _reportAll(drops);
     }
   }
 
@@ -597,19 +608,60 @@ class OutboxDispatcher with WidgetsBindingObserver {
     }
   }
 
-  void _reportDropped(OutboxEntry entry, String reason, [Object? error, StackTrace? stackTrace]) {
+  /// Per-entry side of a drop: the owner releases what it held for [entry]
+  /// (a WRIMP reservation) right away; the report waits for the summary.
+  void _dropped(OutboxEntry entry) {
     _onDropped?.call(entry);
     _modalRetryOverrides.remove(entry.id);
-    _log('dropped ${entry.kind.name} ${entry.id}: $reason');
+  }
+
+  void _reportAll(_Drops drops) {
+    for (final MapEntry(key: reason, value: batch) in drops.byReason.entries) {
+      _reportDrops(
+        reason,
+        batch.entries,
+        error: batch.error,
+        stackTrace: batch.stackTrace,
+        errors: batch.descriptions,
+      );
+    }
+  }
+
+  /// Ids listed in the drop log line; the rest are only counted.
+  static const int _maxLoggedDropIds = 10;
+
+  /// Distinct failure descriptions kept per drop summary.
+  static const int _maxDropErrors = 5;
+
+  /// One report for every entry a check or drain pass dropped for [reason].
+  /// [error] is the failure behind the first of them, if any; its description
+  /// goes to `extra`, so the message, and with it the report type, stays the
+  /// same however many entries were dropped. [errors] are the distinct
+  /// descriptions of all of them, at most [_maxDropErrors].
+  void _reportDrops(
+    String reason,
+    List<OutboxEntry> entries, {
+    Object? error,
+    StackTrace? stackTrace,
+    List<String>? errors,
+  }) {
+    if (entries.isEmpty) return;
+    final listed = entries.take(_maxLoggedDropIds).map((e) => '${e.kind.name} ${e.id}').join(', ');
+    final more = entries.length > _maxLoggedDropIds ? ', +${entries.length - _maxLoggedDropIds} more' : '';
+    _log('dropped ${entries.length} ($listed$more): $reason');
+    final first = error == null ? null : ErrorReporter.boundedErrorDescription(error);
     ErrorReporter.instance.report(
-      message: 'Outbox entry dropped: $reason${error == null ? '' : ' (${ErrorReporter.messageForError(error)})'}',
+      message: 'Outbox dropped ${entries.length} entries: $reason',
       level: 'warning',
       section: 'OutboxDispatcher',
       stacktrace: stackTrace?.toString(),
       extra: {
-        'kind': entry.kind.name,
-        'attempts': entry.attempts,
-        'ageSeconds': Clock.now().difference(entry.createdAt).inSeconds,
+        'count': entries.length,
+        'reason': reason,
+        // Sorted names in a list: the payload must stay JSON-encodable.
+        'kinds': entries.map((e) => e.kind.name).toSet().toList()..sort(),
+        'error': ?first,
+        if (first != null) 'errors': (errors == null || errors.isEmpty) ? [first] : errors.take(_maxDropErrors).toList(),
       },
       tags: {'category': 'delivery', 'outcome': reason},
     );
@@ -630,4 +682,33 @@ class OutboxDispatcher with WidgetsBindingObserver {
   void _log(String message) {
     if (LoggerManager.instance.isInitialized) talker.debug('[outbox] $message');
   }
+}
+
+/// The entries one drain pass (or one modal failure) dropped, grouped by
+/// reason in the order the reasons first appeared.
+class _Drops {
+  final Map<String, _DropBatch> byReason = {};
+
+  void add(String reason, OutboxEntry entry, {Object? error, StackTrace? stackTrace}) {
+    final batch = byReason.putIfAbsent(reason, _DropBatch.new);
+    batch.entries.add(entry);
+    if (error == null) return;
+    if (batch.error == null) {
+      batch.error = error;
+      batch.stackTrace = stackTrace;
+    }
+    if (batch.descriptions.length < OutboxDispatcher._maxDropErrors) {
+      final description = ErrorReporter.boundedErrorDescription(error);
+      if (!batch.descriptions.contains(description)) batch.descriptions.add(description);
+    }
+  }
+}
+
+class _DropBatch {
+  final List<OutboxEntry> entries = [];
+  Object? error;
+  StackTrace? stackTrace;
+
+  /// Distinct, bounded failure descriptions, at most five.
+  final List<String> descriptions = [];
 }

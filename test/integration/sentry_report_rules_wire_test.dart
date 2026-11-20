@@ -198,11 +198,10 @@ void main() {
     // The fifth failure exhausts the attempts: the dispatcher drops the entry
     // and reports that once.
     expect(observed, hasLength(1), reason: '$observed');
+    expect(observed.single, 'OutboxDispatcher: Outbox dropped 1 entries: rejected');
     expect(
-      observed.single,
-      matches(
-        RegExp(r'^OutboxDispatcher: Outbox entry dropped: rejected \(DioException \[badResponse\] POST \S+/event -> 500\)$'),
-      ),
+      (reports.single['extra'] as Map)['error'],
+      matches(RegExp(r'^DioException \[badResponse\] POST \S+/event -> 500$')),
     );
     expect(await sdk.pendingDeliveries, 0);
   });
