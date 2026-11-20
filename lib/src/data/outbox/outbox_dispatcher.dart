@@ -14,10 +14,20 @@ import 'package:gravity_sdk/src/utils/logger.dart';
 
 typedef OutboxSender = Future<void> Function(OutboxEntry entry);
 
-/// A preparation write failed; keep the event for a storage retry.
-class OutboxIdentityPersistenceFailure implements Exception {
-  const OutboxIdentityPersistenceFailure(this.cause);
+/// The entry failed before its request went out (reading the session, a
+/// storage write): it waits like for the network, without an attempt of its
+/// own and without a report. A failure of `/visit` or of the session setup
+/// is reported by its own path.
+class OutboxNotSent implements Exception {
+  const OutboxNotSent(this.cause);
   final Object cause;
+  @override
+  String toString() => 'Outbox entry not sent: $cause';
+}
+
+/// A preparation write failed; keep the event for a storage retry.
+class OutboxIdentityPersistenceFailure extends OutboxNotSent {
+  const OutboxIdentityPersistenceFailure(super.cause);
   @override
   String toString() => 'Deferred identity persistence failed: $cause';
 }
@@ -806,9 +816,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
           // delivery failure, and the classifier would count them as local.
           // Not this queue's entry any more: no attempt, no pause, no drop.
           if (error is OutboxNamespaceChanged) return;
-          // The disk refused the identity the event needs: wait like for the
-          // network, without an attempt or a report.
-          if (error is OutboxIdentityPersistenceFailure) {
+          // It never went out (e.g. the disk refused the identity the event
+          // needs): wait like for the network, without an attempt or a report.
+          if (error is OutboxNotSent) {
             _schedulePause(OutboxPause.network);
             return;
           }

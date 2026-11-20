@@ -159,18 +159,50 @@ class GravityRepo {
   /// [apiKey] is sent with every request; [checkNamespace] throws
   /// [OutboxNamespaceChanged] when the entry no longer belongs to the current
   /// queue and runs before each of them.
+  ///
+  /// A failure before the request goes out (reading the event lifetime or
+  /// the session user, binding the identity) is not an attempt of the event:
+  /// it reaches the outbox as [OutboxNotSent], reported here unless it is
+  /// one already (its own path reported it).
   Future<void> _sendDeferredEvent(
     OutboxEntry entry,
     int epoch,
     String apiKey,
     void Function() checkNamespace,
   ) async {
-    final body = entry.body!;
-    Future<CampaignIdsResponse> post(Map<String, dynamic> body) {
+    var sent = false;
+    Future<User?> post(Map<String, dynamic> body) {
       checkNamespace();
-      return _api.postEventBody(body, deferred: true, apiKey: apiKey);
+      sent = true;
+      return _api.postDeferredEvent(body, apiKey: apiKey);
     }
 
+    try {
+      await _prepareAndSendDeferredEvent(entry, epoch, checkNamespace, post);
+    } catch (error, stackTrace) {
+      if (sent || error is OutboxNamespaceChanged || error is OutboxNotSent) rethrow;
+      // Not the event's failure, but the session's: reported as /visit's
+      // are (network failures are skipped by the report policy, the rest
+      // once per launch), never by the outbox.
+      ErrorReporter.instance.report(
+        message: ErrorReporter.messageForError(error),
+        level: 'error',
+        section: 'GravityRepo.visit',
+        stacktrace: stackTrace.toString(),
+        tags: {'category': categorizeError(error), 'endpoint': 'event', 'phase': 'deferred_session'},
+        cause: error,
+      );
+      Error.throwWithStackTrace(OutboxNotSent(error), stackTrace);
+    }
+  }
+
+  Future<void> _prepareAndSendDeferredEvent(
+    OutboxEntry entry,
+    int epoch,
+    void Function() checkNamespace,
+    Future<User?> Function(Map<String, dynamic> body) post,
+  ) async {
+    final body = entry.body!;
     if (_hasIdentity(body['user'])) {
       await post(body);
       return;
@@ -230,9 +262,11 @@ class GravityRepo {
         resolved = outbox.snapshot.where((e) => e.id == entry.id).firstOrNull?.body ?? body;
       }
       checkNamespaceOwned();
-      final response = await post(resolved);
-      if (sameOwner()) {
-        await _finalizeSession(null, response.user, ownership.completer, sessionGeneration);
+      final serverUser = await post(resolved);
+      // An answer that could not be read is still a delivery, but it names
+      // no user: the current one stays as it is.
+      if (serverUser != null && sameOwner()) {
+        await _finalizeSession(null, serverUser, ownership.completer, sessionGeneration);
       } else {
         _releaseSessionOwnership(ownership);
       }

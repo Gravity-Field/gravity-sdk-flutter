@@ -94,7 +94,6 @@ void main() {
       requests++;
       await utf8.decoder.bind(request).join();
       request.response.statusCode = status;
-      request.response.headers.contentType = ContentType.json;
       request.response.write(
         jsonEncode({
           'user': {'uid': 'owner', 'ses': 'session'},

@@ -280,7 +280,7 @@ void main() {
   });
 
   test(
-    'postEventBody sends the body as-is and deferred skips retry and signal',
+    'postDeferredEvent sends the body as-is and skips retry and signal',
     () async {
       statusQueue.add(503);
       final body = await api.buildEventBody(
@@ -290,14 +290,14 @@ void main() {
         const Options(),
       );
       await expectLater(
-        api.postEventBody(body, deferred: true),
+        api.postDeferredEvent(body),
         throwsA(isA<DioException>()),
       );
       expect(recorded.length, 1);
       expect(sleeps, isEmpty);
 
       recorded.clear();
-      await api.postEventBody(body, deferred: true);
+      await api.postDeferredEvent(body);
       expect(recorded.single.path, '/event');
       expect(recorded.single.body!['data'], body['data']);
       expect(successSignals, 0);

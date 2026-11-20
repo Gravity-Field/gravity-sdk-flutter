@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/api/gravity_interceptor.dart';
 import 'package:gravity_sdk/src/data/api/retry_class.dart';
+import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:gravity_sdk/src/utils/logger.dart';
@@ -287,27 +288,60 @@ class Api {
   /// Sends a body produced by [buildEventBody]. Online, only a network
   /// failure is retried in place; a 408, 429 or 5xx goes back to the caller
   /// at once, which leaves the event to the outbox and its server pause.
-  /// [deferred] is used by the outbox: no retry at all (the outbox has its
-  /// own backoff) and no success signal (it would re-trigger the outbox).
   /// [apiKey], when given, is sent instead of the current one.
   Future<CampaignIdsResponse> postEventBody(
     Map<String, dynamic> body, {
-    bool deferred = false,
     bool Function()? stopRetry,
     String? apiKey,
   }) async {
-    final options = apiKey == null
-        ? _queueReports
-        : _queueReports.copyWith(headers: {'Authorization': 'Bearer $apiKey'});
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/event', data: body, options: options),
-      signalSuccess: !deferred,
-      retry: !deferred,
+      () => _dio.post('$baseUrl/event', data: body, options: _eventOptions(apiKey)),
       retryServerErrors: false,
       stopRetry: stopRetry,
     );
     return CampaignIdsResponse.fromJson(response.data);
   }
+
+  /// Sends a queued `/event` body for the outbox: no retry at all (the outbox
+  /// has its own pauses) and no success signal (it would re-trigger the
+  /// outbox). Any 2xx is a delivery: the body is read here, not by Dio, so
+  /// one that is not JSON, or not the expected JSON, cannot turn a delivered
+  /// event into a failure. Returns the user of the answer, or null when the
+  /// body is empty (a 204) or cannot be read; the latter sends one warning
+  /// per launch. Its section is `OutboxDispatcher.response` because only the
+  /// outbox calls this method: the warning is about the queue's delivery.
+  /// [apiKey], when given, is sent instead of the current one.
+  Future<User?> postDeferredEvent(Map<String, dynamic> body, {String? apiKey}) async {
+    final response = await _withRetry(
+      () => _dio.post<String>(
+        '$baseUrl/event',
+        data: body,
+        options: _eventOptions(apiKey).copyWith(responseType: ResponseType.plain),
+      ),
+      signalSuccess: false,
+      retry: false,
+    );
+    final text = response.data;
+    // Nothing to read is not an unreadable answer.
+    if (text == null || text.trim().isEmpty) return null;
+    try {
+      return CampaignIdsResponse.fromJson(jsonDecode(text) as Map<String, dynamic>).user;
+    } catch (error, stackTrace) {
+      ErrorReporter.instance.report(
+        message: 'Deferred /event response unreadable',
+        level: 'warning',
+        section: 'OutboxDispatcher.response',
+        stacktrace: stackTrace.toString(),
+        tags: const {'category': 'delivery'},
+        extra: {'status': response.statusCode, 'error': error.runtimeType.toString()},
+      );
+      return null;
+    }
+  }
+
+  static dio.Options _eventOptions(String? apiKey) => apiKey == null
+      ? _queueReports
+      : _queueReports.copyWith(headers: {'Authorization': 'Bearer $apiKey'});
 
   Future<void> triggerEventUrl(
     String url, {
