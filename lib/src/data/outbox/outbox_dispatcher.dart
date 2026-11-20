@@ -40,10 +40,14 @@ class OutboxDispatcher with WidgetsBindingObserver {
     required OutboxSender sender,
     required OfflineQueueSettings Function() settings,
     void Function(OutboxEntry entry)? onDropped,
+    String Function()? namespace,
   }) : _store = store,
        _sender = sender,
        _settings = settings,
-       _onDropped = onDropped;
+       _onDropped = onDropped,
+       _namespace = namespace ?? _noNamespace;
+
+  static String _noNamespace() => '';
 
   /// Server-side failures tolerated for optional events. Modal WRIMP retries
   /// until queue expiry, so an outage cannot discard its frequency-cap event.
@@ -63,6 +67,10 @@ class OutboxDispatcher with WidgetsBindingObserver {
   final OutboxStore _store;
   final OutboxSender _sender;
   final OfflineQueueSettings Function() _settings;
+
+  /// The queue new entries belong to ([outboxNamespace] of the current api
+  /// key and section), or `''` while it is not known yet.
+  final String Function() _namespace;
 
   final void Function(OutboxEntry entry)? _onDropped;
   Timer? _modalTimer;
@@ -87,11 +95,28 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Future<bool> load() async {
     try {
       await _store.load();
+      _reportUnreadable();
       return true;
     } catch (error, stackTrace) {
       _reportStoreError('load', error, stackTrace);
       return false;
     }
+  }
+
+  /// [start] is loading and migrating the queue: nothing drains meanwhile,
+  /// so no entry the migration has not put on record yet can be sent.
+  bool _migrating = false;
+
+  /// Whether this launch has sent its unreadable-entries report.
+  bool _unreadableReported = false;
+
+  /// One report for everything the load and the migration could not read,
+  /// sent once the queue was read; if [start] could not read it, after the
+  /// first later read that succeeds.
+  void _reportUnreadable() {
+    if (!_started || _migrating || _unreadableReported || !_store.isLoaded) return;
+    _unreadableReported = true;
+    _store.reportUnreadable();
   }
 
   bool get _canDrain => _settings().enabled || _store.snapshot().any((e) => e.isModalImpression);
@@ -120,11 +145,19 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _migrating = true;
     try {
       await _store.load();
+      // A queue left by 0.24.0–0.26.2 joins the namespace of the first
+      // initialize; without one it waits for a later launch.
+      final namespace = _namespace();
+      if (namespace.isNotEmpty) await _store.migrateLegacy(namespace);
     } catch (error, stackTrace) {
       _reportStoreError('start', error, stackTrace);
+    } finally {
+      _migrating = false;
     }
+    _reportUnreadable();
     _registerLifecycleObserver();
     poke();
   }
@@ -201,7 +234,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     if (classifyError(error) == RetryClass.permanent || expired) {
       _dropped(entry);
       drops.add(expired ? 'expired' : 'rejected', entry, error: error, stackTrace: stackTrace);
-      await _store.removeById(entry.id);
+      await _store.removeById(entry.id, reason: expired ? 'expired' : 'rejected');
       return;
     }
     final current = _storedEntry(entry.id)!;
@@ -256,7 +289,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Future<void> _forget(String id, String section) async {
     _inFlight.remove(id);
     try {
-      await _store.removeById(id);
+      await _store.removeById(id, reason: section == 'complete' ? 'delivered' : 'rejected');
     } catch (error, stackTrace) {
       _reportStoreError(section, error, stackTrace);
     }
@@ -265,11 +298,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Future<bool> _persist(OutboxEntry entry, String section, {bool Function()? precondition}) async {
     final settings = _settings();
     if (!settings.enabled && !entry.isModalImpression) return false;
+    final stamped = entry.copyWith(namespace: _namespace());
     try {
       final dropped = precondition == null
-          ? await _store.append(entry, maxEntries: settings.maxEntries)
+          ? await _store.append(stamped, maxEntries: settings.maxEntries)
           : await _store.appendIfStillWanted(
-              entry,
+              stamped,
               maxEntries: settings.maxEntries,
               stillWanted: precondition,
             );
@@ -287,7 +321,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// ticking, or there is nothing to send. A drain already running picks the
   /// request up when it finishes.
   void poke() {
-    if (!_canDrain) return;
+    if (_migrating || !_canDrain) return;
     if (_draining != null) {
       _pokeRequested = true;
       return;
@@ -359,6 +393,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _resetBackoff();
     try {
       await _store.load();
+      _reportUnreadable();
       _wakeModalRetries();
       // A removal whose write failed earlier is retried now that the caller
       // says storage or network is back; otherwise a delivered entry would
@@ -390,6 +425,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _resetBackoff();
     try {
       await _store.clear();
+      // A WRIMP failure that finished while the clear waited for storage may
+      // have armed a retry timer for an entry that is gone now.
+      _armModalTimer();
       _log('cleared, pending ${_store.length}');
     } catch (error, stackTrace) {
       _reportStoreError('clear', error, stackTrace);
@@ -401,6 +439,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Future<int> get pendingCount async {
     try {
       await _store.load();
+      _reportUnreadable();
       return _store.length;
     } catch (error, stackTrace) {
       _reportStoreError('pendingCount', error, stackTrace);
@@ -494,7 +533,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
         if (entry.isExpired(_settings().maxAge, Clock.now())) {
           _dropped(entry);
           drops.add('expired', entry);
-          await _store.removeById(entry.id);
+          await _store.removeById(entry.id, reason: 'expired');
           continue;
         }
 
@@ -530,7 +569,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
               if (updated.attempts >= maxServerAttempts) {
                 _dropped(updated);
                 drops.add('rejected', updated, error: error, stackTrace: stackTrace);
-                await _store.removeById(entry.id);
+                await _store.removeById(entry.id, reason: 'rejected');
                 continue;
               }
               await _store.replace(updated);
@@ -540,7 +579,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
             case RetryClass.permanent:
               _dropped(entry);
               drops.add('rejected', entry, error: error, stackTrace: stackTrace);
-              await _store.removeById(entry.id);
+              await _store.removeById(entry.id, reason: 'rejected');
               continue;
           }
         }

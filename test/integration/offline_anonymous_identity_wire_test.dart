@@ -16,6 +16,7 @@ import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import '../support/outbox_disk.dart';
 
 class _Timer implements Timer {
   @override
@@ -50,7 +51,7 @@ class _Disk extends InMemorySharedPreferencesStore {
         value.contains('refused-uid')) {
       return false;
     }
-    if (key.endsWith('gravity_outbox')) {
+    if (isOutboxEntryKey(key)) {
       outboxWrites++;
       if (refuseOutbox) return false;
       if (releaseBinding != null &&
@@ -67,8 +68,7 @@ class _Disk extends InMemorySharedPreferencesStore {
     }
     final result = await super.setValue(type, key, value);
     if (result &&
-        key.endsWith('gravity_outbox') &&
-        value != '[]' &&
+        isOutboxEntryKey(key) &&
         eventStored?.isCompleted == false) {
       eventStored!.complete();
     }

@@ -10,6 +10,7 @@ import 'package:gravity_sdk/src/data/api/retry_class.dart';
 import 'package:gravity_sdk/src/data/batching/request_batcher.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_entry.dart';
+import 'package:gravity_sdk/src/data/outbox/outbox_namespace.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_store.dart';
 import 'package:gravity_sdk/src/repos/choose_batch_keys.dart';
 import 'package:gravity_sdk/src/data/session/session_manager.dart';
@@ -59,6 +60,7 @@ class GravityRepo {
     store: OutboxStore(),
     sender: sendOutboxEntry,
     settings: () => GravitySDK.instance.offlineQueue,
+    namespace: () => queueNamespace(GravitySDK.instance.apiKey, GravitySDK.instance.section),
     onDropped: (entry) {
       if (!entry.isModalImpression) return;
       final scope = entry.body?['scope'];
@@ -69,6 +71,12 @@ class GravityRepo {
       }
     },
   );
+
+  /// The outbox namespace for [apiKey] and [section]; empty before
+  /// initialize() set an api key, so nothing is migrated or stamped with a
+  /// namespace that no key will ever own.
+  static String queueNamespace(String apiKey, String section) =>
+      apiKey.isEmpty ? '' : outboxNamespace(apiKey, section);
 
   /// Sends one persisted entry. Responses are used only as a success signal:
   /// campaigns are ignored.

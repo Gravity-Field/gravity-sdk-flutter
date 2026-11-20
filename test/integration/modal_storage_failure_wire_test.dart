@@ -8,6 +8,7 @@ import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/api/api.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
+import 'package:gravity_sdk/src/data/prefs/prefs.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/modal/modal_content.dart';
@@ -16,6 +17,14 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/draining_http_overrides.dart';
+
+class _QueueReadFailurePrefs extends Prefs {
+  _QueueReadFailurePrefs() : super.forTesting();
+
+  @override
+  Future<Map<String, String?>> readOutboxEntries({bool reload = false}) async =>
+      throw StateError('outbox storage unavailable');
+}
 
 void main() {
   final transport = DrainingHttpOverrides();
@@ -27,9 +36,10 @@ void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     HttpOverrides.global = transport;
-    // SharedPreferences.getString throws for this key only. Identity reads
-    // remain available, reproducing an outbox failure rather than all prefs.
-    SharedPreferences.setMockInitialValues({'gravity_outbox': 42});
+    // Only listing the queue fails. Identity reads remain available,
+    // reproducing an outbox failure rather than all prefs.
+    SharedPreferences.setMockInitialValues({});
+    Prefs.instance = _QueueReadFailurePrefs();
     ErrorReporter.disableNetworkForTests = true;
     OutboxDispatcher.lifecycleObserverEnabled = false;
     Api.retryDelays = const [];
@@ -127,6 +137,7 @@ void main() {
     );
     GravitySDK.instance.setOptions(proxyUrl: 'http://127.0.0.1:${server.port}');
     GravitySDK.instance.setUser('original', 's');
+    expect(await GravityRepo.instance.outbox.load(), isFalse, reason: 'the queue really cannot be read');
   });
   tearDownAll(() async {
     GravityRepo.instance.outbox.didChangeAppLifecycleState(

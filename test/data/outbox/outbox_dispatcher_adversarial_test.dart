@@ -35,22 +35,51 @@ class _ManualTimer implements Timer {
 
 // Independent durable state: never confuses SharedPreferences' optimistic
 // cache with an acknowledged platform write.
+// [rejectWrites] refuses the next writes or removals of a queue entry.
 class _Disk extends Prefs {
   _Disk() : super.forTesting();
-  String? durable;
+  final Map<String, String> durable = {};
   int rejectWrites = 0;
   int writes = 0;
-  @override
-  Future<String?> getOutbox() async => durable;
-  @override
-  Future<void> setOutbox(String json) async {
-    writes++;
+
+  /// Entries on disk in FIFO order.
+  List<Map<String, dynamic>> get entries {
+    final list = [for (final raw in durable.values) (jsonDecode(raw) as Map).cast<String, dynamic>()];
+    list.sort((a, b) => (a['seq'] as int).compareTo(b['seq'] as int));
+    return list;
+  }
+
+  void seed(List<OutboxEntry> queue) {
+    for (final (index, entry) in queue.indexed) {
+      final stored = entry.copyWith(sequence: index + 1);
+      durable[stored.storageKey] = jsonEncode(stored.toJson());
+    }
+  }
+
+  void _maybeReject() {
     if (rejectWrites > 0) {
       rejectWrites--;
       throw StateError('injected disk failure');
     }
-    durable = json;
   }
+
+  @override
+  Future<Map<String, String>> readOutboxEntries({bool reload = false}) async => Map.of(durable);
+  @override
+  Future<void> writeOutboxEntry(String key, String json) async {
+    writes++;
+    _maybeReject();
+    durable[key] = json;
+  }
+
+  @override
+  Future<void> removeOutboxEntry(String key) async {
+    _maybeReject();
+    durable.remove(key);
+  }
+
+  @override
+  Future<String?> getOutbox() async => null;
 }
 
 Future<void> _until(bool Function() predicate) async {
@@ -214,11 +243,11 @@ void main() {
       await d.reserve(entry('a'));
       disk.rejectWrites = 1;
       await d.complete('a');
-      expect(jsonDecode(disk.durable!), hasLength(1));
+      expect(disk.entries, hasLength(1));
       await d.flush();
       expect(sent, isEmpty);
       expect(
-        jsonDecode(disk.durable!),
+        disk.entries,
         isEmpty,
         reason:
             'flush after storage recovery must persist the pending deletion',
@@ -229,7 +258,7 @@ void main() {
   test(
     'failed deletion after drain delivery replays again after restart',
     () async {
-      disk.durable = jsonEncode([entry('a').toJson()]);
+      disk.seed([entry('a')]);
       disk.rejectWrites = 1;
       final d = make();
       await d.start();
@@ -240,7 +269,7 @@ void main() {
         0,
         reason: 'current memory already forgot delivery',
       );
-      expect(jsonDecode(disk.durable!), hasLength(1));
+      expect(disk.entries, hasLength(1));
       store = OutboxStore(prefs: disk); // fresh process-like store, same disk
       final restarted = make();
       await restarted.start();
@@ -249,7 +278,7 @@ void main() {
         'a',
         'a',
       ], reason: 'unacknowledged deletion permits replay after restart');
-      expect(jsonDecode(disk.durable!), isEmpty);
+      expect(disk.entries, isEmpty);
     },
   );
 
@@ -268,7 +297,7 @@ void main() {
   });
 
   test('disabled queue preserves expired disk entries until enabled', () async {
-    disk.durable = jsonEncode([entry('a').toJson()]);
+    disk.seed([entry('a')]);
     settings = const OfflineQueueSettings(
       enabled: false,
       maxAge: Duration(seconds: 1),
@@ -278,18 +307,16 @@ void main() {
     now = epoch.add(const Duration(seconds: 2));
     await d.flush();
     expect(await d.pendingCount, 1);
-    expect(jsonDecode(disk.durable!), hasLength(1));
+    expect(disk.entries, hasLength(1));
     settings = const OfflineQueueSettings(maxAge: Duration(seconds: 1));
     d.onSettingsChanged();
     await idle(d);
     expect(sent, isEmpty);
-    expect(jsonDecode(disk.durable!), isEmpty);
+    expect(disk.entries, isEmpty);
   });
 
   test('lowering maxEntries after load drops oldest before delivery', () async {
-    disk.durable = jsonEncode(
-      ['a', 'b', 'c'].map((id) => entry(id).toJson()).toList(),
-    );
+    disk.seed([entry('a'), entry('b'), entry('c')]);
     settings = const OfflineQueueSettings(enabled: false);
     final d = make();
     await d.start();
@@ -304,9 +331,7 @@ void main() {
   test(
     'new maxAge is checked for next head while previous send is held',
     () async {
-      disk.durable = jsonEncode(
-        ['a', 'b'].map((id) => entry(id).toJson()).toList(),
-      );
+      disk.seed([entry('a'), entry('b')]);
       final entered = Completer<void>();
       final finish = Completer<void>();
       final d = make(
@@ -328,8 +353,8 @@ void main() {
   );
 
   for (final raw in ['{broken', '{"unexpected":true}', '[null,42,{"v":999}]']) {
-    test('corrupt prefs then append repairs durable JSON: $raw', () async {
-      disk.durable = raw;
+    test('a corrupt entry does not block the queue: $raw', () async {
+      disk.durable['${Prefs.outboxEntryPrefix}:corrupt'] = raw;
       final d = make();
       await d.start();
       expect(await d.reserve(entry('fresh')), isTrue);
@@ -389,7 +414,7 @@ void main() {
     watch.stop();
     final measurement =
         '500 append: ${watch.elapsedMicroseconds} us; '
-        '${disk.writes} full JSON writes; memory-backed fake, not device latency';
+        '${disk.writes} entry writes; memory-backed fake, not device latency';
     // Timing is diagnostic, never a speed threshold.
     // ignore: avoid_print -- intentional benchmark diagnostic from this test.
     print(measurement);
@@ -398,7 +423,7 @@ void main() {
       List.generate(500, (i) => '$i'),
       reason: measurement,
     );
-    expect(jsonDecode(disk.durable!), hasLength(500), reason: measurement);
+    expect(disk.entries, hasLength(500), reason: measurement);
   });
 
   test('HTTP EOF wrapped as unknown retains entry and retries', () async {

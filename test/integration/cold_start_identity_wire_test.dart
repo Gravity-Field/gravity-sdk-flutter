@@ -15,6 +15,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import '../support/outbox_disk.dart';
 
 class _InertTimer implements Timer {
   bool _active = true;
@@ -39,7 +40,7 @@ class _PlatformDisk extends InMemorySharedPreferencesStore {
 
   @override
   Future<bool> setValue(String valueType, String key, Object value) async {
-    if (key.endsWith('gravity_outbox')) {
+    if (isOutboxEntryKey(key)) {
       final hold = holdNextOutboxWrite;
       if (hold != null) {
         holdNextOutboxWrite = null;
@@ -52,8 +53,7 @@ class _PlatformDisk extends InMemorySharedPreferencesStore {
   }
 
   Future<List<Map<String, dynamic>>> outbox() async {
-    final raw = (await getAll())['flutter.gravity_outbox'] as String?;
-    return raw == null ? [] : (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+    return outboxEntriesIn(await getAll());
   }
 }
 

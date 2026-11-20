@@ -8,7 +8,17 @@ class Prefs {
   static const _keyUserId = 'gravity_user_id';
   static const _keyEventLifetime = 'gravity_event_lifetime';
   static const _keyDeviceId = 'gravity_device_id';
+  /// The queue as 0.24.0–0.26.2 stored it: one JSON array. Read only to
+  /// migrate it to per-entry keys.
   static const _keyOutbox = 'gravity_outbox';
+
+  /// Progress of moving [_keyOutbox] to per-entry keys (see
+  /// `OutboxStore.migrateLegacy`). Outside [outboxEntryPrefix] on purpose.
+  static const _keyOutboxMigration = 'gravity_outbox_v2_migrated';
+
+  /// Every queued entry lives under its own key with this prefix, so a write
+  /// touches one entry and a broken value loses only that entry.
+  static const outboxEntryPrefix = 'gravity_outbox_v2:';
 
   Prefs._() {
     _startLoading();
@@ -23,7 +33,14 @@ class Prefs {
     _startLoading();
   }
 
-  static final Prefs instance = Prefs._();
+  static Prefs _instance = Prefs._();
+
+  static Prefs get instance => _instance;
+
+  /// Replaces the process-wide wrapper, so a test can make one storage call
+  /// fail for the whole SDK. Must be set before the SDK first touches it.
+  @visibleForTesting
+  static set instance(Prefs value) => _instance = value;
 
   /// The loaded store, or the attempt in flight. Only a successful attempt is
   /// kept: a first failure memoised here would disable persistence for the
@@ -120,20 +137,80 @@ class Prefs {
     return _readStringValue(_keyDeviceId);
   }
 
-  Future<String?> getOutbox() async {
-    return _readStringValue(_keyOutbox);
+  /// Every per-entry queue key and its raw value. With [reload], the platform
+  /// store is read again first, so writes made by another isolate show up.
+  /// A value of another type under a queue key comes back as null: it cannot
+  /// be an entry, and must not make the rest of the queue unreadable.
+  Future<Map<String, String?>> readOutboxEntries({bool reload = false}) async {
+    final prefs = await _prefs;
+    if (reload) await prefs.reload();
+    return {
+      for (final key in prefs.getKeys())
+        if (key.startsWith(outboxEntryPrefix)) key: _stringOrNull(prefs.get(key)),
+    };
   }
+
+  static String? _stringOrNull(Object? value) => value is String ? value : null;
 
   /// Throws when the platform refused the write (Android reports the result
-  /// of `commit()`): the in-memory copy would then differ from the disk.
-  Future<void> setOutbox(String json) async {
-    final written = await _setStringValue(_keyOutbox, json);
-    if (!written) throw StateError('SharedPreferences rejected the outbox write');
+  /// of `commit()`): the in-memory copy would then differ from the disk. The
+  /// plugin caches a value before the platform sees it, so a refused value is
+  /// put back first: a later [readOutboxEntries] in this process must not
+  /// find an entry the disk does not have.
+  Future<void> writeOutboxEntry(String key, String json) async {
+    assert(key.startsWith(outboxEntryPrefix));
+    final prefs = await _prefs;
+    final previous = _stringOrNull(prefs.get(key));
+    bool written;
+    try {
+      written = await prefs.setString(key, json);
+    } catch (_) {
+      await _putBack(key, previous);
+      rethrow;
+    }
+    if (!written) {
+      await _putBack(key, previous);
+      throw StateError('SharedPreferences rejected the outbox entry write');
+    }
   }
 
-  Future<void> removeOutbox() async {
+  /// Throws when the platform refused the removal.
+  Future<void> removeOutboxEntry(String key) async {
+    assert(key.startsWith(outboxEntryPrefix));
+    if (!await _removeValue(key)) throw StateError('SharedPreferences rejected the outbox entry removal');
+  }
+
+  /// The legacy single-key queue, if an older SDK left one.
+  /// Whatever value is stored there, a String or (left by foreign code)
+  /// something else; null when there is none.
+  Future<Object?> getOutbox() async {
     final prefs = await _prefs;
-    await prefs.remove(_keyOutbox);
+    return prefs.get(_keyOutbox);
+  }
+
+  /// Removes the legacy queue; throws when the platform refused.
+  Future<void> removeOutbox() async {
+    if (!await _removeValue(_keyOutbox)) throw StateError('SharedPreferences rejected the legacy outbox removal');
+  }
+
+  /// The legacy migration marker, or null (also for a value of another type).
+  Future<String?> getOutboxMigration() async {
+    final prefs = await _prefs;
+    return _stringOrNull(prefs.get(_keyOutboxMigration));
+  }
+
+  /// Throws when the platform refused the write.
+  Future<void> setOutboxMigration(String value) async {
+    if (!await _setStringValue(_keyOutboxMigration, value)) {
+      throw StateError('SharedPreferences rejected the outbox migration marker');
+    }
+  }
+
+  /// Throws when the platform refused the removal.
+  Future<void> removeOutboxMigration() async {
+    if (!await _removeValue(_keyOutboxMigration)) {
+      throw StateError('SharedPreferences rejected the outbox migration marker removal');
+    }
   }
 
   /// Identity keys back a promise the public API makes — resetUser() claims

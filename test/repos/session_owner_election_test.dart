@@ -13,6 +13,7 @@ import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/outbox_disk.dart';
 
 /// The dispatcher's real backoff timer would keep these tests waiting for
 /// seconds; nothing here relies on it firing.
@@ -49,10 +50,7 @@ void main() {
 
   PageContext ctx() => const PageContext(type: ContextType.homepage, data: [], location: '/home');
 
-  Future<List<dynamic>> disk() async {
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    return raw == null ? [] : jsonDecode(raw) as List;
-  }
+  Future<List<dynamic>> disk() => readDiskOutbox();
 
   setUpAll(() async {
     // Before anything can touch Prefs: initialize() below loads the outbox.

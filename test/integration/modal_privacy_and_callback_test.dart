@@ -123,8 +123,8 @@ void main() {
     'persisted modal contains fingerprint and no key, user attributes or redundant identity',
     () async {
       await queue();
-      final raw = (await Prefs.instance.getOutbox())!;
-      final body = (jsonDecode(raw) as List).single['body'] as Map;
+      final raw = (await Prefs.instance.readOutboxEntries()).values.single!;
+      final body = (jsonDecode(raw) as Map)['body'] as Map;
       expect(body['apiKeyFingerprint'], '6bb57354ef5ac749dbe3ef8d0a66989f35219c8e3dfa011234e2a26a9cec1827');
       for (final sensitive in [
         'private-api-key',
@@ -240,7 +240,7 @@ void main() {
   );
 
   test(
-    'legacy plaintext modal is dropped and scrubbed on storage reload',
+    'legacy plaintext modal is dropped and scrubbed on migration',
     () async {
       final legacy = OutboxEntry(
         id: 'legacy',
@@ -264,13 +264,17 @@ void main() {
         createdAt: DateTime.now(),
         body: {'event': 'keep'},
       );
-      await Prefs.instance.setOutbox(
+      await (await SharedPreferences.getInstance()).setString(
+        'gravity_outbox',
         jsonEncode([legacy.toJson(), ordinary.toJson()]),
       );
-      final store = OutboxStore(prefs: Prefs.forTesting());
+      final prefs = Prefs.forTesting();
+      final store = OutboxStore(prefs: prefs);
       await store.load();
+      await store.migrateLegacy('ns');
       expect(store.snapshot().map((entry) => entry.id), ['ordinary']);
-      final raw = (await Prefs.instance.getOutbox())!;
+      expect(await prefs.getOutbox(), isNull);
+      final raw = (await prefs.readOutboxEntries()).values.join();
       expect(raw, isNot(contains('legacy-secret')));
       expect(raw, isNot(contains('legacy-pii')));
       expect(requests, isEmpty);
@@ -299,7 +303,7 @@ void main() {
       expect(callbacks, 1);
       expect(persistedAtCallback, isTrue);
       expect(
-        (jsonDecode((await Prefs.instance.getOutbox())!) as List),
+        await Prefs.instance.readOutboxEntries(),
         hasLength(1),
       );
       opening.appeared();

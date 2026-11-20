@@ -1,3 +1,4 @@
+import 'package:gravity_sdk/src/data/prefs/prefs.dart';
 import 'package:gravity_sdk/src/utils/time_format.dart';
 
 enum OutboxKind { event, engagement, visit }
@@ -13,9 +14,13 @@ class OutboxEntry {
     this.url,
     this.anonymousGeneration,
     this.eventLifetime,
+    this.namespace,
+    this.sequence = 0,
   });
 
-  static const int schemaVersion = 1;
+  /// 2: one entry per key, with [namespace] and [sequence]. Version 1 entries
+  /// (the legacy single-key array) are still read, to migrate them.
+  static const int schemaVersion = 2;
   static const modalDeliveryMaxAge = Duration(days: 7);
 
   final String id;
@@ -43,6 +48,18 @@ class OutboxEntry {
   /// Opaque durable identity lifetime; absent legacy tokens never bind.
   final String? eventLifetime;
 
+  /// The api key and section the entry was queued under ([outboxNamespace]);
+  /// part of [storageKey].
+  final String? namespace;
+
+  /// FIFO position across the whole queue: one more than the largest
+  /// sequence queued before. Ties (none in practice) fall back to
+  /// [createdAt], then [id].
+  final int sequence;
+
+  /// The SharedPreferences key this entry is stored under.
+  String get storageKey => '${Prefs.outboxEntryPrefix}${namespace ?? ''}:$id';
+
   bool get hasUserIdentity => body?['user'] is Map &&
       ((body!['user'] as Map)['uid'] != null || (body!['user'] as Map)['custom'] != null);
   bool get unboundAnonymous => kind == OutboxKind.event && !hasUserIdentity;
@@ -51,7 +68,7 @@ class OutboxEntry {
   /// offline event buffering is disabled. Its URL already binds the user.
   bool get isModalImpression => kind == OutboxKind.engagement && body?['modalImpression'] == true;
 
-  /// Retry metadata lives alongside the frozen modal request, in schema v1.
+  /// Retry metadata lives alongside the frozen modal request, in its body.
   DateTime? get modalRetryAt =>
       isModalImpression && body?['retryAt'] is String ? DateTime.tryParse(body!['retryAt'] as String)?.toUtc() : null;
   bool get modalRetryOnNetworkRestore => body?['retryOnNetworkRestore'] == true;
@@ -64,15 +81,20 @@ class OutboxEntry {
   OutboxEntry copyWith({
     int? attempts,
     Map<String, dynamic>? body,
+    String? namespace,
+    int? sequence,
+    DateTime? createdAt,
   }) => OutboxEntry(
     id: id,
     kind: kind,
-    createdAt: createdAt,
+    createdAt: createdAt ?? this.createdAt,
     attempts: attempts ?? this.attempts,
     body: body ?? this.body,
     url: url,
     anonymousGeneration: anonymousGeneration,
     eventLifetime: eventLifetime,
+    namespace: namespace ?? this.namespace,
+    sequence: sequence ?? this.sequence,
   );
 
   Map<String, dynamic> toJson() => {
@@ -84,12 +106,23 @@ class OutboxEntry {
     if (body != null) 'body': body,
     if (url != null) 'url': url,
     if (eventLifetime != null) 'eventLifetime': eventLifetime,
+    'ns': ?namespace,
+    'seq': sequence,
   };
 
+  /// Whether [json] was written by a newer SDK: such an entry is kept on disk
+  /// for it, in case the app goes back to that version.
+  static bool isFutureVersion(Map<String, dynamic> json) {
+    final version = json['v'];
+    return version is int && version > schemaVersion;
+  }
+
   /// Returns `null` for entries written by another schema version or with
-  /// missing/invalid fields; such entries are skipped on load.
+  /// missing/invalid fields; such entries are skipped on load. Reads schema
+  /// 1 (legacy array items, no namespace or sequence) and 2.
   static OutboxEntry? fromJson(Map<String, dynamic> json) {
-    if (json['v'] != schemaVersion) return null;
+    final version = json['v'];
+    if (version != 1 && version != schemaVersion) return null;
     final id = json['id'];
     final kindName = json['kind'];
     final createdRaw = json['createdAt'];
@@ -128,6 +161,8 @@ class OutboxEntry {
     }
 
     final attempts = json['attempts'];
+    final namespace = json['ns'];
+    final sequence = json['seq'];
     return OutboxEntry(
       id: id,
       kind: kind,
@@ -137,6 +172,8 @@ class OutboxEntry {
       url: url is String ? url : null,
       eventLifetime: json['eventLifetime'] is String ? json['eventLifetime'] as String : null,
       anonymousGeneration: 0,
+      namespace: namespace is String ? namespace : null,
+      sequence: sequence is int ? sequence : 0,
     );
   }
 }

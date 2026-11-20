@@ -2,10 +2,18 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gravity_sdk/gravity_sdk.dart';
+import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
+import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_entry.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_store.dart';
 import 'package:gravity_sdk/src/data/prefs/prefs.dart';
+import 'package:gravity_sdk/src/data/session/session_manager.dart';
+import 'package:gravity_sdk/src/utils/clock.dart';
+import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../support/outbox_disk.dart';
 
 /// Fails the first read the way a missing platform plugin would, then behaves
 /// like an empty store.
@@ -15,12 +23,12 @@ class _FlakyPrefs extends Prefs {
   int reads = 0;
 
   @override
-  Future<String?> getOutbox() async {
+  Future<Map<String, String>> readOutboxEntries({bool reload = false}) async {
     reads++;
     if (reads == 1) {
       throw MissingPluginException('no prefs plugin');
     }
-    return null;
+    return const {};
   }
 }
 
@@ -31,30 +39,77 @@ class _FailFirstWritePrefs extends Prefs {
   int writes = 0;
 
   @override
-  Future<void> setOutbox(String json) async {
+  Future<void> writeOutboxEntry(String key, String json) async {
     writes++;
     if (writes == 1) throw MissingPluginException('no prefs plugin');
-    return super.setOutbox(json);
+    return super.writeOutboxEntry(key, json);
+  }
+}
+
+/// Lists the queue once, then fails every later listing.
+class _FailSecondReadPrefs extends Prefs {
+  _FailSecondReadPrefs() : super.forTesting();
+
+  int reads = 0;
+
+  @override
+  Future<Map<String, String?>> readOutboxEntries({bool reload = false}) async {
+    if (++reads > 1) throw MissingPluginException('no prefs plugin');
+    return super.readOutboxEntries(reload: reload);
+  }
+}
+
+/// Refuses the next [failures] removals of a queue entry.
+class _FailingRemovalPrefs extends Prefs {
+  _FailingRemovalPrefs(this.failures) : super.forTesting();
+
+  int failures;
+
+  @override
+  Future<void> removeOutboxEntry(String key) async {
+    if (failures > 0) {
+      failures--;
+      throw StateError('SharedPreferences rejected the removal of $key');
+    }
+    return super.removeOutboxEntry(key);
   }
 }
 
 void main() {
   final t0 = DateTime.utc(2026, 8, 28, 11);
-  OutboxEntry entry(String id, {DateTime? createdAt}) =>
-      OutboxEntry(id: id, kind: OutboxKind.event, createdAt: createdAt ?? t0, body: {'id': id});
+  OutboxEntry entry(String id, {DateTime? createdAt, String? namespace}) =>
+      OutboxEntry(id: id, kind: OutboxKind.event, createdAt: createdAt ?? t0, body: {'id': id}, namespace: namespace);
 
   // A separate Prefs wrapper per store: `Prefs.instance` captured its
   // `SharedPreferences.getInstance()` future once, before these tests ran, so
   // it keeps reading that snapshot and would leak state between tests.
   OutboxStore newStore() => OutboxStore(prefs: Prefs.forTesting());
 
+  late List<Map<String, dynamic>> sent;
+  late DateTime Function() originalNow;
+
+  Future<List<String>> diskIds() async => (await readDiskOutbox()).map((e) => e['id'] as String).toList();
+
+  Future<Set<String>> outboxKeys() async =>
+      (await SharedPreferences.getInstance()).getKeys().where((k) => k.startsWith(Prefs.outboxEntryPrefix)).toSet();
+
   setUp(() async {
+    originalNow = Clock.now;
     SharedPreferences.setMockInitialValues({});
-    await Prefs.instance.removeOutbox();
+    LoggerManager.instance.configure(LogLevel.none);
+    await SessionManager.instance.restoreUserId('store-user');
+    sent = [];
+    ErrorReporter.sendOverride = sent.add;
+    Clock.now = () => t0;
+  });
+
+  tearDown(() {
+    ErrorReporter.sendOverride = null;
+    Clock.now = originalNow;
   });
 
   test('starts empty and persists appended entries in FIFO order', () async {
-    final store = OutboxStore();
+    final store = newStore();
     await store.load();
     expect(store.isEmpty, isTrue);
     expect(store.head, isNull);
@@ -64,9 +119,7 @@ void main() {
     expect(store.length, 2);
     expect(store.head!.id, 'a');
 
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    final list = (jsonDecode(raw!) as List).cast<Map<String, dynamic>>();
-    expect(list.map((e) => e['id']), ['a', 'b']);
+    expect(await diskIds(), ['a', 'b']);
 
     final reloaded = newStore();
     await reloaded.load();
@@ -118,37 +171,193 @@ void main() {
     expect(store.snapshot().map((e) => e.id), ['fresh']);
   });
 
-  test('corrupt or foreign data on disk is discarded', () async {
-    SharedPreferences.setMockInitialValues({'gravity_outbox': 'not json'});
+  test('each entry lives under its own key', () async {
+    final store = newStore();
+    await store.append(entry('a', namespace: 'ns'), maxEntries: 10);
+    await store.append(entry('b', namespace: 'ns'), maxEntries: 10);
+    expect(await outboxKeys(), {'gravity_outbox_v2:ns:a', 'gravity_outbox_v2:ns:b'});
+
+    await store.removeById('a');
+    expect(await outboxKeys(), {'gravity_outbox_v2:ns:b'});
+    expect((await SharedPreferences.getInstance()).containsKey('gravity_outbox'), isFalse);
+  });
+
+  test('FIFO order survives a reload', () async {
+    final store = newStore();
+    // Same millisecond and ids that sort the other way: only the sequence
+    // keeps the order.
+    await store.append(entry('c'), maxEntries: 10);
+    await store.append(entry('b'), maxEntries: 10);
+    await store.append(entry('a'), maxEntries: 10);
+
+    final reloaded = newStore();
+    await reloaded.load();
+    expect(reloaded.snapshot().map((e) => e.id), ['c', 'b', 'a']);
+    await reloaded.append(entry('d'), maxEntries: 10);
+    expect(await diskIds(), ['c', 'b', 'a', 'd']);
+  });
+
+  test('row 22: a corrupt entry is skipped and the rest kept', () async {
+    final valid = entry('valid').copyWith(sequence: 1);
+    final future = {...entry('future').toJson(), 'v': 7};
+    SharedPreferences.setMockInitialValues({
+      '${Prefs.outboxEntryPrefix}:corrupt': '{not json',
+      '${Prefs.outboxEntryPrefix}:list': '[]',
+      '${Prefs.outboxEntryPrefix}:future': jsonEncode(future),
+      valid.storageKey: jsonEncode(valid.toJson()),
+    });
     final store = newStore();
     await store.load();
-    expect(store.isEmpty, isTrue);
+    expect(sent, isEmpty, reason: 'the load only counts; start() reports');
+    store.reportUnreadable();
 
+    expect(store.snapshot().map((e) => e.id), ['valid']);
+    expect(sent, hasLength(1), reason: '$sent');
+    expect(sent.single['level'], 'error');
+    expect(sent.single['message'], 'Outbox entries unreadable: 2 lost');
+    expect((sent.single['tags'] as Map)['section'], 'OutboxStore.load');
+    expect(sent.single['extra'], {'lostEntries': 2, 'futureVersion': 1});
+    // Unreadable keys go; an entry of a newer schema stays for a newer SDK.
+    expect(await outboxKeys(), {valid.storageKey, '${Prefs.outboxEntryPrefix}:future'});
+
+    // One report per launch.
+    SharedPreferences.setMockInitialValues({'${Prefs.outboxEntryPrefix}:corrupt': '{not json'});
+    final again = newStore();
+    await again.load();
+    again.reportUnreadable();
+    expect(sent, hasLength(1));
+  });
+
+  test('row 22: a value of another type loses only that entry', () async {
+    final a = entry('a').copyWith(sequence: 1);
+    final b = entry('b').copyWith(sequence: 2);
     SharedPreferences.setMockInitialValues({
-      'gravity_outbox': jsonEncode([
-        {...entry('ok').toJson()},
-        {...entry('bad').toJson(), 'v': 99},
-        'garbage',
-      ]),
+      '${Prefs.outboxEntryPrefix}:odd': 42,
+      a.storageKey: jsonEncode(a.toJson()),
+      b.storageKey: jsonEncode(b.toJson()),
     });
-    final store2 = newStore();
-    await store2.load();
-    expect(store2.snapshot().map((e) => e.id), ['ok']);
+    final delivered = <String>[];
+    final dispatcher = OutboxDispatcher(
+      store: newStore(),
+      sender: (e) async => delivered.add(e.id),
+      settings: () => const OfflineQueueSettings(),
+    );
+    await dispatcher.start();
+    await dispatcher.flush();
+
+    expect(delivered, ['a', 'b']);
+    expect(await outboxKeys(), isEmpty, reason: 'the odd key is removed with the delivered ones');
+    expect(sent.single['extra'], containsPair('lostEntries', 1));
+  });
+
+  test('row 23: createdAt in the future is clamped to now on load', () async {
+    final ahead = OutboxEntry(
+      id: 'ahead',
+      kind: OutboxKind.event,
+      createdAt: t0.add(const Duration(days: 3)),
+      body: {
+        'data': [
+          {'type': 't', 'eventTime': '2026-08-31T11:00:00.000Z'},
+        ],
+      },
+    );
+    SharedPreferences.setMockInitialValues({ahead.storageKey: jsonEncode(ahead.toJson())});
+    final store = newStore();
+    await store.load();
+
+    final loaded = store.snapshot().single;
+    expect(loaded.createdAt, t0);
+    expect(loaded.body, ahead.body, reason: 'eventTime is the moment of the event and is never rewritten');
+    final stored = (await readDiskOutbox()).single;
+    expect(stored['body'], ahead.body);
+    expect(stored['createdAt'], '2026-08-28T11:00:00.000Z', reason: 'the clamp is written back');
+    expect(sent, isEmpty);
+  });
+
+  test('row 21: a failed removal is retried by sync and reported once per launch', () async {
+    final prefs = _FailingRemovalPrefs(2);
+    final store = OutboxStore(prefs: prefs);
+    await store.append(entry('a'), maxEntries: 10);
+    await store.append(entry('b'), maxEntries: 10);
+
+    await store.removeById('a');
+    await store.removeById('b');
+    expect(store.isEmpty, isTrue, reason: 'delivered entries are gone from memory');
+    expect(await diskIds(), ['a', 'b']);
+    expect(sent, hasLength(1), reason: '$sent');
+    expect(sent.single['level'], 'warning');
+    expect(sent.single['message'], 'Outbox entry could not be removed from storage');
+    expect(sent.single['extra'], {'reason': 'delivered'});
+    expect((sent.single['tags'] as Map)['section'], 'OutboxStore.remove');
+
+    await store.sync();
+    expect(await diskIds(), isEmpty);
+    expect(sent, hasLength(1));
+  });
+
+  test('a failed append rolls back and is not visible', () async {
+    final prefs = _FailFirstWritePrefs();
+    final store = OutboxStore(prefs: prefs);
+    await expectLater(store.append(entry('a'), maxEntries: 10), throwsA(isA<MissingPluginException>()));
+    expect(store.isEmpty, isTrue);
+    expect(await diskIds(), isEmpty);
+
+    await store.append(entry('b'), maxEntries: 10);
+    expect(store.snapshot().map((e) => e.id), ['b']);
+    expect(await diskIds(), ['b']);
+  });
+
+  test('replace keeps the stored key and position', () async {
+    final store = newStore();
+    await store.append(entry('a', namespace: 'ns'), maxEntries: 10);
+    await store.append(entry('b', namespace: 'ns'), maxEntries: 10);
+    // A caller that rebuilt the entry without its storage fields.
+    await store.replace(entry('a').copyWith(attempts: 3));
+
+    expect(store.snapshot().map((e) => e.id), ['a', 'b']);
+    expect(store.head!.namespace, 'ns');
+    expect(await outboxKeys(), {'gravity_outbox_v2:ns:a', 'gravity_outbox_v2:ns:b'});
+    expect((await readDiskOutbox()).first['attempts'], 3);
+  });
+
+  test('clear removes every queue key, including ones it could not read', () async {
+    final valid = entry('valid');
+    SharedPreferences.setMockInitialValues({
+      ...legacyOutboxSeed([entry('legacy').toJson()]),
+      valid.storageKey: jsonEncode(valid.toJson()),
+      '${Prefs.outboxEntryPrefix}:future': jsonEncode({...entry('future').toJson(), 'v': 7}),
+      'gravity_user_id': 'kept',
+    });
+    final store = newStore();
+    await store.load();
+    await store.clear();
+
+    expect(await outboxKeys(), isEmpty);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.containsKey('gravity_outbox'), isFalse);
+    expect(prefs.getString('gravity_user_id'), 'kept');
+  });
+
+  test('clear removes what it loaded even when the keys cannot be listed', () async {
+    final prefs = _FailSecondReadPrefs();
+    final store = OutboxStore(prefs: prefs);
+    await store.append(entry('a'), maxEntries: 10);
+
+    await expectLater(store.clear(), throwsA(isA<MissingPluginException>()));
+    expect(store.isEmpty, isTrue);
+    expect(await outboxKeys(), isEmpty, reason: 'the loaded key is removed despite the failed listing');
   });
 
   test('a mutation before load() keeps what is already on disk', () async {
-    SharedPreferences.setMockInitialValues({
-      'gravity_outbox': jsonEncode([entry('persisted').toJson()]),
-    });
+    final persisted = entry('persisted').copyWith(sequence: 1);
+    SharedPreferences.setMockInitialValues({persisted.storageKey: jsonEncode(persisted.toJson())});
     final store = OutboxStore(prefs: Prefs.forTesting());
 
     // No explicit load(): the mutation must read the queue first.
     await store.append(entry('new'), maxEntries: 10);
 
     expect(store.snapshot().map((e) => e.id), ['persisted', 'new']);
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    final ids = (jsonDecode(raw!) as List).map((e) => (e as Map)['id']).toList();
-    expect(ids, ['persisted', 'new']);
+    expect(await diskIds(), ['persisted', 'new']);
   });
 
   test('load is idempotent and concurrent mutations serialise on disk', () async {
@@ -159,9 +368,7 @@ void main() {
       store.append(entry('b'), maxEntries: 10),
       store.append(entry('c'), maxEntries: 10),
     ]);
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    final ids = (jsonDecode(raw!) as List).map((e) => (e as Map)['id']).toList();
-    expect(ids, ['a', 'b', 'c']);
+    expect(await diskIds(), ['a', 'b', 'c']);
   });
 
   test('a failed load is not memoised and the next load retries', () async {
@@ -186,8 +393,6 @@ void main() {
     await b;
 
     expect(store.snapshot().map((e) => e.id), ['b'], reason: "'a' never reached the disk, 'b' did");
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    final list = (jsonDecode(raw!) as List).cast<Map<String, dynamic>>();
-    expect(list.map((e) => e['id']), ['b']);
+    expect(await diskIds(), ['b']);
   });
 }

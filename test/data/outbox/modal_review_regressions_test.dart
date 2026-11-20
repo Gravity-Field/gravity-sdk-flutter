@@ -18,13 +18,16 @@ class _BrokenPrefs extends Prefs {
   _BrokenPrefs({this.failRead = false}) : super.forTesting();
   final bool failRead;
   @override
-  Future<String?> getOutbox() async {
+  Future<Map<String, String>> readOutboxEntries({bool reload = false}) async {
     if (failRead) throw StateError('read unavailable');
-    return null;
+    return const {};
   }
 
   @override
-  Future<void> setOutbox(String value) async =>
+  Future<String?> getOutbox() async => null;
+
+  @override
+  Future<void> writeOutboxEntry(String key, String json) async =>
       throw PlatformException(code: 'write_unavailable');
 }
 
@@ -291,9 +294,10 @@ void main() {
     };
     addTearDown(() => ErrorReporter.observer = null);
     final prefs = Prefs.forTesting();
-    await prefs.setOutbox('invalid-json PRIVATE-CONTEXT');
+    await prefs.writeOutboxEntry('${Prefs.outboxEntryPrefix}ns:a', 'invalid-json PRIVATE-CONTEXT');
     final corrupt = OutboxStore(prefs: prefs);
     await corrupt.load();
+    corrupt.reportUnreadable();
     await Future<void>.delayed(Duration.zero);
     expect(corrupt.isEmpty, isTrue);
     expect(reports, hasLength(1));

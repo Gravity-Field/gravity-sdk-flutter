@@ -14,7 +14,9 @@ import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:gravity_sdk/src/utils/time_format.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:gravity_sdk/src/data/prefs/prefs.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/outbox_disk.dart';
 
 class _InertTimer implements Timer {
   bool _active = true;
@@ -147,7 +149,10 @@ void main() {
     Clock.now = originalNow;
     GravitySDK.instance.setOptions(proxyUrl: live(), offlineQueue: const OfflineQueueSettings());
     await SessionManager.instance.resetSession();
-    await (await SharedPreferences.getInstance()).remove('gravity_outbox');
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in prefs.getKeys().where((k) => k.startsWith(Prefs.outboxEntryPrefix)).toList()) {
+      await prefs.remove(key);
+    }
     await GravitySDK.instance.flushQueue();
     recorded.clear();
   });
@@ -210,16 +215,14 @@ void main() {
     );
     await waitFor(() => events().length == 1, reason: 'request reaches the server');
 
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    final persisted = (jsonDecode(raw!) as List).cast<Map<String, dynamic>>();
+    final persisted = await readDiskOutbox();
     expect(persisted, hasLength(1), reason: 'a kill now must not lose the event');
     expect(((persisted.single['body'] as Map)['data'] as List).single['type'], 'inflight-v1');
 
     holdEvent!.complete();
     await call;
     expect(events(), hasLength(1), reason: 'the outbox must not send it a second time');
-    final after = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    expect(jsonDecode(after!), isEmpty);
+    expect(await readDiskOutbox(), isEmpty);
   });
 
   test('a form response is on disk before its request completes', () async {
@@ -302,8 +305,7 @@ void main() {
       pageContext: ctx(),
     );
     await waitFor(() => !GravityRepo.instance.outbox.isDraining);
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    final persisted = (jsonDecode(raw!) as List).cast<Map<String, dynamic>>();
+    final persisted = await readDiskOutbox();
     expect(((persisted.single['body'] as Map)['user'] as Map)['uid'], 'uid-visit', reason: 'identity is on disk');
 
     // The person logs out; a different user will own the next session.
@@ -367,8 +369,7 @@ void main() {
     await GravitySDK.instance.clearQueue();
 
     expect(await GravitySDK.instance.pendingDeliveries, 0);
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    expect(jsonDecode(raw!), isEmpty);
+    expect(await readDiskOutbox(), isEmpty);
 
     GravitySDK.instance.setOptions(proxyUrl: live());
     await GravitySDK.instance.flushQueue();

@@ -1,16 +1,20 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_entry.dart';
 import 'package:gravity_sdk/src/data/prefs/prefs.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
+import 'package:gravity_sdk/src/utils/clock.dart';
 
 /// FIFO persistence for [OutboxEntry] on top of SharedPreferences.
 ///
-/// The whole queue lives under one key as a JSON array. It is read once,
-/// kept in memory and written through after every mutation; writes are
-/// serialised so a slow write can never overwrite a newer state. Every
-/// mutation awaits [load] first, so it can never persist over a queue that
-/// has not been read yet.
+/// Every entry lives under its own key ([OutboxEntry.storageKey]), so a
+/// mutation writes or removes only the entries it touches and a broken value
+/// costs only that entry. The queue is read once, kept in memory in FIFO
+/// order ([OutboxEntry.sequence], then [OutboxEntry.createdAt], then
+/// [OutboxEntry.id]) and written through; mutations are serialised so a slow
+/// write can never overwrite a newer state. Every mutation awaits [load]
+/// first, so it can never act on a queue that has not been read yet.
 class OutboxStore {
   OutboxStore({Prefs? prefs}) : _prefs = prefs ?? Prefs.instance;
 
@@ -19,60 +23,233 @@ class OutboxStore {
   Future<void>? _loading;
   Future<void> _writes = Future<void>.value();
 
-  /// Memory is ahead of the disk: a write failed after a mutation that must
-  /// not be rolled back (a delivered entry was removed). [sync] retries it.
-  bool _dirty = false;
+  /// Keys of entries gone from memory whose removal the platform refused:
+  /// the disk still has them. [sync] retries.
+  final Set<String> _pendingRemovals = {};
+
+  /// Keys of entries whose last write failed after a mutation that must not
+  /// be rolled back: memory is ahead of the disk. [sync] re-writes them.
+  final Set<String> _pendingWrites = {};
+
+  /// The largest sequence ever seen or handed out in this process: on disk
+  /// (entries of a newer schema included), reserved for a legacy migration
+  /// or given to an append. Never decreases, so an entry appended later can
+  /// never sort before one appended earlier.
+  int _highWater = 0;
+
+  /// Entries [load] and [migrateLegacy] could not read; [reportUnreadable]
+  /// sends them as one report.
+  int _lost = 0;
+
+  /// Entries of a newer schema left on disk for that SDK version.
+  int _futureVersion = 0;
+
+  bool _loaded = false;
 
   /// Reads the queue once; concurrent and repeated calls share one read.
   /// A failed read is not memoised: the error reaches the caller and the
   /// next call tries again.
+  ///
+  /// An entry that cannot be read is skipped, counted for
+  /// [reportUnreadable] and its key removed (best effort); an entry of a newer
+  /// schema is skipped but stays on disk for that SDK version. An entry
+  /// created in the future is treated as created now, on disk too.
   Future<void> load() {
     return _loading ??= _loadFromDisk();
   }
 
   Future<void> _loadFromDisk() async {
+    final Map<String, String?> stored;
     try {
-      final raw = await _prefs.getOutbox();
-      if (raw == null) return;
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is! List) throw const FormatException('Expected outbox array');
-        var droppedLegacyModal = false;
-        for (final item in decoded) {
-          if (item is! Map<String, dynamic>) continue;
-          final entry = OutboxEntry.fromJson(item);
-          if (entry != null) {
-            _entries.add(entry);
-          } else if (item['body'] is Map &&
-              item['body']['modalImpression'] == true) {
-            droppedLegacyModal = true;
-          }
-        }
-        // Scrub legacy credentials even when there is nothing left to drain.
-        // load() precedes every mutation, so this write cannot race append.
-        if (droppedLegacyModal) {
-          await _prefs.setOutbox(
-            jsonEncode(_entries.map((e) => e.toJson()).toList()),
-          );
-        }
-      } on FormatException {
-        // Unreadable queue: start over rather than fail every send.
-        _entries.clear();
-        ErrorReporter.instance.report(
-          message: 'Unreadable outbox JSON; queued requests could not be recovered',
-          level: 'warning',
-          section: 'OutboxStore.load',
-          tags: const {'category': 'delivery', 'outcome': 'corrupt_store'},
-        );
-      }
+      stored = await _prefs.readOutboxEntries();
     } catch (_) {
       // Storage itself is unavailable: forget the memoised attempt so the
       // caller can retry later, and let the error through.
-      _entries.clear();
       _loading = null;
       rethrow;
     }
+    final now = Clock.now();
+    final unreadable = <String>[];
+    final clamped = <OutboxEntry>[];
+    for (final MapEntry(:key, :value) in stored.entries) {
+      final json = value == null ? null : _decode(value);
+      if (json != null && OutboxEntry.isFutureVersion(json)) {
+        _futureVersion++;
+        final sequence = json['seq'];
+        if (sequence is int) _raiseHighWater(sequence);
+        continue;
+      }
+      var entry = json == null ? null : OutboxEntry.fromJson(json);
+      // A value that does not belong under its key is not ours to trust.
+      if (entry == null || entry.storageKey != key) {
+        _lost++;
+        unreadable.add(key);
+        continue;
+      }
+      if (entry.createdAt.isAfter(now)) {
+        entry = entry.copyWith(createdAt: now);
+        clamped.add(entry);
+      }
+      _raiseHighWater(entry.sequence);
+      _entries.add(entry);
+    }
+    _entries.sort(_fifo);
+    _loaded = true;
+    // Best effort and before any mutation can run: load() precedes them all.
+    await _removeAll(unreadable);
+    for (final entry in clamped) {
+      try {
+        await _write(entry);
+      } catch (_) {
+        _pendingWrites.add(entry.storageKey);
+      }
+    }
   }
+
+  void _raiseHighWater(int sequence) {
+    if (sequence > _highWater) _highWater = sequence;
+  }
+
+  static Map<String, dynamic>? _decode(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static int _fifo(OutboxEntry a, OutboxEntry b) {
+    final bySequence = a.sequence.compareTo(b.sequence);
+    if (bySequence != 0) return bySequence;
+    final byTime = a.createdAt.compareTo(b.createdAt);
+    return byTime != 0 ? byTime : a.id.compareTo(b.id);
+  }
+
+  /// Moves the queue an SDK of 0.24.0–0.26.2 left under its single key into
+  /// per-entry keys of [namespace], after everything already queued and in
+  /// the legacy order. Safe to cut short at any point (a failed write, a
+  /// killed process): the next launch resumes it without duplicates.
+  ///
+  /// A marker keyed by the hash of the legacy value records the progress: the
+  /// sequence range reserved for the legacy entries, so a resumed migration
+  /// puts them where the first attempt would have, ahead of anything queued
+  /// in between, and the ids already moved, updated after every entry. A
+  /// moved id is never written again, even after it was delivered and left
+  /// the queue. Legacy entries this launch loaded from disk go on record
+  /// first; if that fails, they sit out this launch. Once every entry is on disk the marker
+  /// says so, and only then does the legacy key go: if that removal fails, the
+  /// next launch only retries it. Migrated entries join this process's queue
+  /// last, so none can be sent while a later launch could still migrate it a
+  /// second time. A legacy value of another hash (the app went back to
+  /// 0.26.x and queued more) migrates again.
+  ///
+  /// Unreadable legacy entries, and modal WRIMP of the old format that stored
+  /// credentials, are not carried over; they count for [reportUnreadable].
+  Future<void> migrateLegacy(String namespace) async {
+    await load();
+    await _serialized(() async {
+      final raw = await _prefs.getOutbox();
+      if (raw == null) return;
+      if (raw is! String) {
+        // Not ours to read; dropping it beats failing on every launch.
+        _lost++;
+        await _prefs.removeOutbox();
+        return;
+      }
+      final hash = sha256.convert(utf8.encode(raw)).toString();
+      final marker = _MigrationMarker.parse(await _prefs.getOutboxMigration());
+      final resumed = marker?.hash == hash ? marker : null;
+      if (resumed != null && resumed.done) {
+        await _removeLegacy();
+        return;
+      }
+      List<Object?>? items;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) items = decoded;
+      } on FormatException {
+        // Counted below as one lost entry: the real count cannot be known.
+      }
+      final legacy = items ?? const <Object?>[];
+      final base = resumed?.base ?? _highWater;
+      _raiseHighWater(base + legacy.length);
+      var lost = items == null ? 1 : 0;
+      final now = Clock.now();
+      final pending = <OutboxEntry>[];
+      for (final (index, item) in legacy.indexed) {
+        final parsed = item is Map<String, dynamic> ? OutboxEntry.fromJson(item) : null;
+        if (parsed == null) {
+          lost++;
+          continue;
+        }
+        var entry = parsed.copyWith(namespace: namespace, sequence: base + index + 1);
+        if (entry.createdAt.isAfter(now)) entry = entry.copyWith(createdAt: now);
+        pending.add(entry);
+      }
+      _lost += lost;
+      final legacyIds = {for (final entry in pending) entry.id};
+      // Ids on record as moved: never written again, even once delivered and
+      // gone from the queue.
+      final moved = <String>{...?resumed?.moved};
+      var recorded = Set.of(moved);
+      final migrated = <OutboxEntry>[];
+      try {
+        // Legacy entries this launch loaded from disk can be sent now, so
+        // they go on record before anything else can fail.
+        moved.addAll(_entries.map((e) => e.id).where(legacyIds.contains));
+        await _prefs.setOutboxMigration(_MigrationMarker(hash, base, moved, done: false).encode());
+        recorded = Set.of(moved);
+        for (final entry in pending) {
+          if (!moved.add(entry.id)) continue;
+          await _write(entry);
+          migrated.add(entry);
+          await _prefs.setOutboxMigration(_MigrationMarker(hash, base, moved, done: false).encode());
+          recorded = Set.of(moved);
+        }
+        await _prefs.setOutboxMigration(_MigrationMarker(hash, base, moved, done: true).encode());
+        await _removeLegacy();
+      } catch (_) {
+        // A loaded legacy entry not on record could be sent now and migrated
+        // again by a later launch: it waits for that launch instead.
+        _entries.removeWhere((e) => legacyIds.contains(e.id) && !recorded.contains(e.id));
+        rethrow;
+      }
+      _entries
+        ..addAll(migrated)
+        ..sort(_fifo);
+    });
+  }
+
+  /// Removes the migrated legacy queue, then its marker. A marker left behind
+  /// is harmless: it only matches that same legacy value.
+  Future<void> _removeLegacy() async {
+    await _prefs.removeOutbox();
+    try {
+      await _prefs.removeOutboxMigration();
+    } catch (_) {}
+  }
+
+  /// Sends what [load] and [migrateLegacy] found unreadable so far as one
+  /// error, with the entries of a newer schema left on disk in `extra`, and
+  /// starts counting again. Nothing is sent when nothing was lost.
+  void reportUnreadable() {
+    final lost = _lost;
+    final futureVersion = _futureVersion;
+    _lost = 0;
+    _futureVersion = 0;
+    if (lost == 0) return;
+    ErrorReporter.instance.report(
+      message: 'Outbox entries unreadable: $lost lost',
+      level: 'error',
+      section: 'OutboxStore.load',
+      extra: {'lostEntries': lost, 'futureVersion': futureVersion},
+      tags: const {'category': 'delivery', 'outcome': 'corrupt_store'},
+    );
+  }
+
+  /// Whether [load] has read the queue.
+  bool get isLoaded => _loaded;
 
   int get length => _entries.length;
 
@@ -82,11 +259,12 @@ class OutboxStore {
 
   List<OutboxEntry> snapshot() => List.unmodifiable(_entries);
 
-  /// Appends [entry]; when the queue exceeds [maxEntries] the oldest entries
-  /// are dropped and returned, optional entries before modal WRIMP. With only
-  /// WRIMP remaining, the oldest WRIMP is evicted. An incoming optional entry
-  /// may itself be dropped when all capacity is occupied by modal WRIMP.
-  /// A [maxEntries] below 1 is treated as 1.
+  /// Appends [entry] at the end of the queue; when the queue exceeds
+  /// [maxEntries] the oldest entries are dropped and returned, optional
+  /// entries before modal WRIMP. With only WRIMP remaining, the oldest WRIMP
+  /// is evicted. An incoming optional entry may itself be dropped when all
+  /// capacity is occupied by modal WRIMP. A [maxEntries] below 1 is treated
+  /// as 1.
   ///
   /// Not on disk means not queued: a failed write rolls the append back, so a
   /// drain never sends an entry its caller still owns.
@@ -115,12 +293,20 @@ class OutboxStore {
     final limit = maxEntries < 1 ? 1 : maxEntries;
     return _transaction(
       () {
-        _entries.add(entry);
+        // After every entry queued so far, whatever its clock says.
+        final queued = entry.copyWith(sequence: ++_highWater);
+        _entries.add(queued);
         final dropped = <OutboxEntry>[];
         while (_entries.length > limit) {
           dropped.add(_removeOverflowEntry());
         }
-        return dropped;
+        final evicted = dropped.where((e) => !identical(e, queued));
+        return _Change(
+          dropped,
+          writes: dropped.any((e) => identical(e, queued)) ? const [] : [queued],
+          removals: evicted.map((e) => e.storageKey).toList(),
+          removalReason: 'overflow',
+        );
       },
       rollbackOnFailure: true,
       precondition: stillWanted,
@@ -138,7 +324,7 @@ class OutboxStore {
       while (_entries.length > limit) {
         dropped.add(_removeOverflowEntry());
       }
-      return dropped;
+      return _Change(dropped, removals: dropped.map((e) => e.storageKey).toList(), removalReason: 'overflow');
     });
     return dropped ?? const [];
   }
@@ -148,24 +334,44 @@ class OutboxStore {
     return _entries.removeAt(optional == -1 ? 0 : optional);
   }
 
-  Future<void> removeById(String id) async {
+  /// Forgets the entry with [id]; [reason] says why (`delivered`,
+  /// `expired`, `rejected`, …) in the report a refused removal sends. Memory
+  /// is updated whatever the disk says: a removal the platform refused is
+  /// retried by [sync] and reported once per launch, since the entry could
+  /// come back on the next launch.
+  Future<void> removeById(String id, {String reason = 'delivered'}) async {
     await load();
     await _transaction(() {
-      final before = _entries.length;
+      final removed = _entries.where((e) => e.id == id).toList();
+      if (removed.isEmpty) return null;
       _entries.removeWhere((e) => e.id == id);
-      return _entries.length == before ? null : true;
+      return _Change(true, removals: removed.map((e) => e.storageKey).toList(), removalReason: reason);
     });
   }
 
   /// Writes [entry] over the queued entry with the same id; a no-op when the
-  /// entry is already gone.
+  /// entry is already gone. The entry keeps its stored namespace and queue
+  /// position, whatever the caller built it from.
   Future<void> replace(OutboxEntry entry, {bool Function()? precondition, bool rollbackOnFailure = false}) async {
     await load();
     await _transaction(() {
       final index = _entries.indexWhere((e) => e.id == entry.id);
       if (index == -1) return null;
-      _entries[index] = entry;
-      return true;
+      final stored = _entries[index];
+      final updated = OutboxEntry(
+        id: entry.id,
+        kind: entry.kind,
+        createdAt: entry.createdAt,
+        attempts: entry.attempts,
+        body: entry.body,
+        url: entry.url,
+        anonymousGeneration: entry.anonymousGeneration,
+        eventLifetime: entry.eventLifetime,
+        namespace: stored.namespace,
+        sequence: stored.sequence,
+      );
+      _entries[index] = updated;
+      return _Change(true, writes: [updated]);
     }, precondition: precondition, rollbackOnFailure: rollbackOnFailure);
   }
 
@@ -177,68 +383,200 @@ class OutboxStore {
       final dropped = _entries.where((e) => e.isExpired(maxAge, now)).toList();
       if (dropped.isEmpty) return null;
       _entries.removeWhere(dropped.contains);
-      return dropped;
+      return _Change(dropped, removals: dropped.map((e) => e.storageKey).toList(), removalReason: 'expired');
     });
     return dropped ?? const [];
   }
 
-  /// Drops every entry. Wipes the disk even when the queue could not be
-  /// read: an unreadable queue is still data the caller asked to remove.
+  /// Drops every entry, and with it every queue key on disk: entries it could
+  /// not read, entries of a newer schema and a legacy queue not migrated yet.
+  /// Works even when the queue could not be loaded: an unreadable queue is
+  /// still data the caller asked to remove.
+  ///
+  /// Throws when the platform refused a removal; the keys it kept are retried
+  /// by [sync].
   Future<void> clear() async {
     try {
       await load();
     } catch (_) {
-      // Fall through: the write below replaces whatever is on disk.
+      // Fall through: the keys are listed again below.
     }
-    await _transaction(() {
+    await _serialized(() async {
+      final keys = <String>{..._entries.map((e) => e.storageKey), ..._pendingRemovals};
+      _Failure? failure;
+      try {
+        keys.addAll((await _prefs.readOutboxEntries()).keys);
+      } catch (error, stackTrace) {
+        // Remove what is known, then tell the caller the rest may remain.
+        failure = (error, stackTrace);
+      }
       _entries.clear();
-      return true;
+      _pendingWrites.clear();
+      final removal = await _removeAll(keys);
+      failure ??= removal;
+      try {
+        await _prefs.removeOutbox();
+      } catch (error, stackTrace) {
+        failure ??= (error, stackTrace);
+      }
+      try {
+        await _prefs.removeOutboxMigration();
+      } catch (_) {
+        // Harmless when left: it only matches the legacy value just removed.
+      }
+      if (failure != null) Error.throwWithStackTrace(failure.$1, failure.$2);
     });
   }
 
-  /// Re-writes the queue if an earlier write failed after a removal, so a
-  /// delivered entry does not come back from disk on the next launch.
+  /// Re-writes entries and retries removals an earlier failure left behind,
+  /// so a delivered entry does not come back from disk on the next launch.
+  /// Throws when a write fails again; removals stay best effort.
   Future<void> sync() async {
     await load();
-    if (!_dirty) return;
-    await _transaction(() => true);
+    if (_pendingWrites.isEmpty && _pendingRemovals.isEmpty) return;
+    await _serialized(() async {
+      for (final key in List.of(_pendingWrites)) {
+        final entry = _entries.where((e) => e.storageKey == key).firstOrNull;
+        if (entry == null) {
+          _pendingWrites.remove(key);
+        } else {
+          await _write(entry);
+        }
+      }
+      await _removeAll(List.of(_pendingRemovals));
+    });
   }
 
-  /// Runs [mutate] and writes the result, serialised with every other
-  /// mutation so a snapshot can never include or roll back someone else's
-  /// change. [mutate] returns `null` to signal "nothing changed" and skip the
-  /// write. On a failed write the memory is rolled back when
+  /// Runs [mutate] and applies the entries it wrote and removed, serialised
+  /// with every other mutation so a snapshot can never include or roll back
+  /// someone else's change. [mutate] returns `null` to signal "nothing
+  /// changed". On a failed write the memory is rolled back when
   /// [rollbackOnFailure] is set, otherwise it stays ahead of the disk and is
-  /// re-written by [sync]. [precondition], when given, is asked here rather
-  /// than at the call site, where the answer could go stale while the
-  /// mutation waits its turn.
+  /// re-written by [sync]; either way the error reaches the caller. Removals
+  /// run after the writes and never throw (see [removeById]).
+  /// [precondition], when given, is asked here rather than at the call site,
+  /// where the answer could go stale while the mutation waits its turn.
   Future<T?> _transaction<T>(
-    T? Function() mutate, {
+    _Change<T>? Function() mutate, {
     bool rollbackOnFailure = false,
     bool Function()? precondition,
   }) {
-    final run = _writes.then((_) async {
+    return _serialized(() async {
       if (precondition != null && !precondition()) return null;
       final before = rollbackOnFailure ? List.of(_entries) : null;
-      final result = mutate();
-      if (result == null) return null;
-      try {
-        await _prefs.setOutbox(jsonEncode(_entries.map((e) => e.toJson()).toList()));
-        _dirty = false;
-      } catch (_) {
-        if (before != null) {
-          _entries
-            ..clear()
-            ..addAll(before);
-        } else {
-          _dirty = true;
+      final change = mutate();
+      if (change == null) return null;
+      for (final (index, entry) in change.writes.indexed) {
+        try {
+          await _write(entry);
+        } catch (_) {
+          if (before != null) {
+            _entries
+              ..clear()
+              ..addAll(before);
+          } else {
+            _pendingWrites.addAll(change.writes.skip(index).map((e) => e.storageKey));
+          }
+          rethrow;
         }
-        rethrow;
       }
-      return result;
+      await _removeAll(change.removals, reason: change.removalReason);
+      return change.result;
     });
+  }
+
+  Future<T> _serialized<T>(Future<T> Function() body) {
+    final run = _writes.then((_) => body());
     // The chain must survive a failed write, so it keeps only the completion.
     _writes = run.then((_) {}, onError: (_) {});
     return run;
   }
+
+  Future<void> _write(OutboxEntry entry) async {
+    final key = entry.storageKey;
+    await _prefs.writeOutboxEntry(key, jsonEncode(entry.toJson()));
+    _pendingWrites.remove(key);
+    _pendingRemovals.remove(key);
+  }
+
+  /// Removes [keys] one by one; a refused one is kept for [sync]. Returns
+  /// the first failure, or null when all of them are gone. With a [reason],
+  /// a refusal is reported (once per launch: the report type has no reason).
+  Future<_Failure?> _removeAll(Iterable<String> keys, {String? reason}) async {
+    _Failure? failure;
+    for (final key in keys) {
+      _pendingWrites.remove(key);
+      try {
+        await _prefs.removeOutboxEntry(key);
+        _pendingRemovals.remove(key);
+      } catch (error, stackTrace) {
+        _pendingRemovals.add(key);
+        failure ??= (error, stackTrace);
+      }
+    }
+    if (failure != null && reason != null) {
+      ErrorReporter.instance.report(
+        message: 'Outbox entry could not be removed from storage',
+        level: 'warning',
+        section: 'OutboxStore.remove',
+        extra: {'reason': reason},
+        tags: const {'category': 'delivery', 'outcome': 'store_error'},
+      );
+    }
+    return failure;
+  }
+}
+
+typedef _Failure = (Object, StackTrace);
+
+/// What one mutation changed: its [result], the entries to write and the
+/// keys to remove.
+class _Change<T> {
+  const _Change(this.result, {this.writes = const [], this.removals = const [], this.removalReason});
+
+  final T result;
+  final List<OutboxEntry> writes;
+  final List<String> removals;
+
+  /// Why the entries were removed, for the report a refused removal sends.
+  final String? removalReason;
+}
+
+/// Progress of one legacy migration: the hash of the legacy value it is for,
+/// the sequence its entries start after, and whether all of them are on disk.
+class _MigrationMarker {
+  const _MigrationMarker(this.hash, this.base, this.moved, {required this.done});
+
+  final String hash;
+  final int base;
+
+  /// Ids written to per-entry keys (or found there) by this migration.
+  final Set<String> moved;
+  final bool done;
+
+  static _MigrationMarker? parse(String? raw) {
+    if (raw == null) return null;
+    try {
+      final json = jsonDecode(raw);
+      final moved = json is Map ? json['moved'] : null;
+      if (json is Map &&
+          json['hash'] is String &&
+          json['base'] is int &&
+          json['done'] is bool &&
+          moved is List &&
+          moved.every((id) => id is String)) {
+        return _MigrationMarker(
+          json['hash'] as String,
+          json['base'] as int,
+          moved.cast<String>().toSet(),
+          done: json['done'] as bool,
+        );
+      }
+    } on FormatException {
+      // An unreadable marker matches nothing: the migration runs again.
+    }
+    return null;
+  }
+
+  String encode() => jsonEncode({'hash': hash, 'base': base, 'moved': moved.toList(), 'done': done});
 }

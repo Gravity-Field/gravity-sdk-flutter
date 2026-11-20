@@ -12,6 +12,7 @@ import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/outbox_disk.dart';
 
 /// The dispatcher's real backoff timer would keep these tests waiting for
 /// seconds; delivery here is driven by flushQueue(), so the timer never has
@@ -123,8 +124,7 @@ void main() {
     expect((recorded.single.body['user'] as Map)['uid'], 'server-uid');
     expect(await GravitySDK.instance.pendingDeliveries, 0);
 
-    final raw = (await SharedPreferences.getInstance()).getString('gravity_outbox');
-    expect(jsonDecode(raw!), isEmpty);
+    expect(await readDiskOutbox(), isEmpty);
   });
 
   test('a successful online request drains the queue without an explicit flush', () async {

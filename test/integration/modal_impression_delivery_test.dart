@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -30,8 +29,7 @@ void main() {
       var sawPersistedBeforeSend = false;
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
-        final stored = await Prefs.instance.getOutbox();
-        sawPersistedBeforeSend = stored != null && (jsonDecode(stored) as List).isNotEmpty;
+        sawPersistedBeforeSend = (await Prefs.instance.readOutboxEntries()).isNotEmpty;
         requests.add((
           url: request.uri.toString(),
           auth: request.headers.value('authorization'),

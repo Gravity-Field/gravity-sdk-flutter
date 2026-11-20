@@ -17,6 +17,8 @@ import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../support/outbox_disk.dart';
+
 class _FakeTimer implements Timer {
   _FakeTimer(this.delay, this.callback);
 
@@ -45,10 +47,20 @@ class _BrokenPrefs extends Prefs {
   _BrokenPrefs() : super.forTesting();
 
   @override
+  Future<Map<String, String>> readOutboxEntries({bool reload = false}) async =>
+      throw MissingPluginException('no prefs plugin');
+
+  @override
+  Future<void> writeOutboxEntry(String key, String json) async => throw MissingPluginException('no prefs plugin');
+
+  @override
+  Future<void> removeOutboxEntry(String key) async => throw MissingPluginException('no prefs plugin');
+
+  @override
   Future<String?> getOutbox() async => throw MissingPluginException('no prefs plugin');
 
   @override
-  Future<void> setOutbox(String json) async => throw MissingPluginException('no prefs plugin');
+  Future<void> removeOutbox() async => throw MissingPluginException('no prefs plugin');
 }
 
 /// Storage whose writes can be held back by the test.
@@ -58,24 +70,24 @@ class _HoldWritePrefs extends Prefs {
   Completer<void>? hold;
 
   @override
-  Future<void> setOutbox(String json) async {
+  Future<void> writeOutboxEntry(String key, String json) async {
     final h = hold;
     if (h != null) await h.future;
-    return super.setOutbox(json);
+    return super.writeOutboxEntry(key, json);
   }
 }
 
-/// Storage that reads fine but loses its first write.
-class _FailFirstWritePrefs extends Prefs {
-  _FailFirstWritePrefs() : super.forTesting();
+/// Storage that reads fine but refuses its first removal.
+class _FailFirstRemovalPrefs extends Prefs {
+  _FailFirstRemovalPrefs() : super.forTesting();
 
-  int writes = 0;
+  int removals = 0;
 
   @override
-  Future<void> setOutbox(String json) async {
-    writes++;
-    if (writes == 1) throw MissingPluginException('no prefs plugin');
-    return super.setOutbox(json);
+  Future<void> removeOutboxEntry(String key) async {
+    removals++;
+    if (removals == 1) throw MissingPluginException('no prefs plugin');
+    return super.removeOutboxEntry(key);
   }
 }
 
@@ -369,23 +381,26 @@ void main() {
     expect(timers, hasLength(1));
   });
 
-  test('a write failing right after a delivery stops the drain without a retry', () async {
-    // The queue is seeded on disk, so the first write of the test is the one
-    // that removes the delivered entry.
+  test('a removal failing right after a delivery neither resends nor pauses', () async {
     SharedPreferences.setMockInitialValues({
-      'gravity_outbox': jsonEncode([entry('a').toJson()]),
+      entry('a').storageKey: jsonEncode(entry('a').copyWith(sequence: 1).toJson()),
+      entry('b').storageKey: jsonEncode(entry('b').copyWith(sequence: 2).toJson()),
     });
-    final prefs = _FailFirstWritePrefs();
+    final prefs = _FailFirstRemovalPrefs();
     store = OutboxStore(prefs: prefs);
     final d = dispatcher();
 
     await d.start();
     await d.flush();
 
-    expect(sent, ['a'], reason: 'delivered exactly once in this drain');
-    expect(prefs.writes, 1, reason: 'the failing write is the one right after the delivery');
+    expect(sent, ['a', 'b'], reason: 'each delivered exactly once; the queue goes on');
+    expect(prefs.removals, 2);
     expect(timers, isEmpty, reason: 'a storage failure is not a delivery failure: no backoff');
     expect(d.isDraining, isFalse);
+    expect((await readDiskOutbox()).map((e) => e['id']), ['a'], reason: 'kept for sync');
+
+    await store.sync();
+    expect(await readDiskOutbox(), isEmpty);
   });
 
   test('unavailable storage never throws to the caller', () async {
@@ -610,8 +625,7 @@ void main() {
       }
     }
 
-    Future<List<dynamic>> disk() async =>
-        jsonDecode((await SharedPreferences.getInstance()).getString('gravity_outbox')!) as List<dynamic>;
+    Future<List<dynamic>> disk() => readDiskOutbox();
 
     test('removes every entry from disk and memory and cancels the backoff pause', () async {
       final d = dispatcher();
