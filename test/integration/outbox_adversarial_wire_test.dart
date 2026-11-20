@@ -365,6 +365,11 @@ void main() {
       );
       eventStatus = 200;
       sdk.setOptions(offlineQueue: const OfflineQueueSettings());
+      // The 503 started a server pause; switching the queue on does not end
+      // it (row 3), flushQueue does.
+      expect(GravityRepo.instance.outbox.pause, OutboxPause.server);
+      expect(events(), hasLength(1));
+      await sdk.flushQueue();
       await empty();
       expect(events(), hasLength(2));
     },
@@ -405,6 +410,30 @@ void main() {
         hasLength(1),
         reason: 'failed reservation must not leave an unowned ghost in store',
       );
+    },
+  );
+
+  test(
+    'an online 503 after a refused reservation is queued behind a server pause',
+    () async {
+      await SessionManager.instance.saveUser(
+        null,
+        const User(uid: 'warm', ses: 'warm-ses'),
+        SessionManager.instance.generation,
+      );
+      disk.rejectOutboxWrites = 1;
+      eventStatus = 503;
+      await event('second-write');
+      await idle();
+
+      expect(events(), hasLength(1), reason: 'no immediate drain');
+      final stored = await disk.outbox();
+      expect(stored, hasLength(1), reason: 'the second write keeps it');
+      expect(stored.single['attempts'], 1);
+      expect(GravityRepo.instance.outbox.pause, OutboxPause.server);
+      eventStatus = 200;
+      await sdk.flushQueue();
+      await empty();
     },
   );
 

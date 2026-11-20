@@ -144,8 +144,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
   int _serverLevel = 0;
   int _configurationLevel = 0;
 
-  /// Retry-After and configuration pauses reported since the last delivery:
-  /// one report per incident, which a delivery ends.
+  /// Retry-After, configuration and online server pauses reported since the
+  /// last delivery: one report per incident, which a delivery ends.
   final Set<OutboxPause> _reportedIncidents = {};
 
   /// Bumped by [onConfigurationChanged]: a configuration failure of a send
@@ -349,12 +349,87 @@ class OutboxDispatcher with WidgetsBindingObserver {
     return false;
   }
 
-  /// The online send of a reserved entry failed for a retryable reason: hand
-  /// it to the drain.
-  void release(String id) {
-    if (!_inFlight.remove(id)) return;
-    _log('released $id to the queue, pending ${_store.length}');
-    poke();
+  /// The online send of a reserved entry failed for a reason worth a retry:
+  /// hand it to the drain. [failure] is what the send threw, with its
+  /// [stackTrace], or null when the event never went on the wire.
+  ///
+  /// Without a [failure], or after a network failure, the drain is woken at
+  /// once. A server that answered is not asked again right away: a server
+  /// failure (408, 5xx, 429 without `Retry-After`) counts as the entry's
+  /// first attempt and starts a server pause, and `Retry-After` or a
+  /// configuration failure pause the queue as they do for a queued send.
+  /// Each opens an incident with one report, unless a longer pause of
+  /// another kind is running: that one is not cut short, and the failure
+  /// opens no incident of its own. A pause of the same kind that is already
+  /// running keeps its step and its end. A TLS failure is reported like one
+  /// of a queued send: one warning per launch.
+  Future<void> release(String id, {Object? failure, StackTrace? stackTrace}) async {
+    if (!_inFlight.contains(id)) return;
+    final classified = failure == null ? null : classifyDeliveryFailure(failure, now: Clock.now());
+    switch (classified?.kind) {
+      case DeliveryFailureKind.server:
+        if (_pauseAfterOnlineFailure(OutboxPause.server)) {
+          _reportPauseIncident(OutboxPause.server, classified!.status);
+        }
+        await _countOnlineAttempt(id, failure!, stackTrace ?? StackTrace.current);
+      case DeliveryFailureKind.retryAfter:
+        if (_pauseAfterOnlineFailure(OutboxPause.retryAfter, retryAfter: classified!.retryAfter)) {
+          _reportPauseIncident(OutboxPause.retryAfter, classified.status);
+        }
+      case DeliveryFailureKind.configuration:
+        if (_pauseAfterOnlineFailure(OutboxPause.configuration)) {
+          _reportPauseIncident(OutboxPause.configuration, classified!.status);
+        }
+      case DeliveryFailureKind.network:
+        if (classified!.isTls) _reportTlsFailure(failure!, stackTrace ?? StackTrace.current);
+        _inFlight.remove(id);
+        _log('released $id to the queue, pending ${_store.length}');
+        poke();
+        return;
+      case null:
+      case DeliveryFailureKind.rejected:
+      case DeliveryFailureKind.local:
+        _inFlight.remove(id);
+        _log('released $id to the queue, pending ${_store.length}');
+        poke();
+        return;
+    }
+    _inFlight.remove(id);
+    _log('released $id to the queue after ${classified!.kind.name}, pending ${_store.length}');
+  }
+
+  /// The online attempt is the stored entry's first server failure: it starts
+  /// the retry budget's clock.
+  Future<void> _countOnlineAttempt(String id, Object failure, StackTrace stackTrace) async {
+    final stored = _storedEntry(id);
+    if (stored == null) return;
+    final drops = _Drops();
+    try {
+      await _countFailure(stored, failure, stackTrace, drops);
+    } catch (error, stackTrace) {
+      _reportStoreError('release', error, stackTrace);
+    } finally {
+      _reportAll(drops);
+    }
+  }
+
+  /// Pauses the queue after an online send the server failed. The online
+  /// path does not wait for a pause, so one may already be running: the same
+  /// kind keeps its step and end, and another kind that ends later stays. A
+  /// network pause always gives way, since the server was reached. Returns
+  /// whether [pause] is what holds the queue now.
+  bool _pauseAfterOnlineFailure(OutboxPause pause, {Duration? retryAfter}) {
+    if (_pause == pause) return true;
+    final delay = _nextDelay(pause, retryAfter: retryAfter);
+    final until = _pauseUntil;
+    if (_pause != OutboxPause.none &&
+        _pause != OutboxPause.network &&
+        until != null &&
+        !Clock.now().toUtc().add(delay).isAfter(until)) {
+      return false;
+    }
+    _startPause(pause, delay);
+    return true;
   }
 
   /// Rewrites a reserved entry (the online path learned its identity after
@@ -371,8 +446,25 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// The online send of a reserved entry succeeded.
   Future<void> complete(String id) => _forget(id, 'complete');
 
-  /// The online send of a reserved entry failed permanently.
-  Future<void> discard(String id) => _forget(id, 'discard');
+  /// The online send of a reserved entry failed permanently, or the event
+  /// is no longer wanted. When [failure] is the server refusing the event
+  /// (row 7) and the entry is still stored, its drop goes into a summary
+  /// like a queued one; returns whether that summary was sent, so the caller
+  /// does not report the same failure again.
+  Future<bool> discard(String id, {Object? failure}) async {
+    final stored = _storedEntry(id);
+    var reported = false;
+    if (failure != null && stored != null) {
+      final classified = classifyDeliveryFailure(failure, now: Clock.now());
+      if (classified.kind == DeliveryFailureKind.rejected) {
+        _dropped(stored);
+        _reportDrops('HTTP ${classified.status}', [stored], error: failure);
+        reported = true;
+      }
+    }
+    await _forget(id, 'discard');
+    return reported;
+  }
 
   Future<void> _forget(String id, String section) async {
     _inFlight.remove(id);
@@ -811,30 +903,43 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   /// Holds ordinary entries back for the next step of [pause]'s schedule,
   /// or, for [OutboxPause.retryAfter], exactly [retryAfter].
-  void _schedulePause(OutboxPause pause, {Duration? retryAfter}) {
-    final Duration delay;
+  void _schedulePause(OutboxPause pause, {Duration? retryAfter}) =>
+      _startPause(pause, _nextDelay(pause, retryAfter: retryAfter));
+
+  /// The next step of [pause]'s schedule, jitter included; the step itself
+  /// moves on only in [_startPause].
+  Duration _nextDelay(OutboxPause pause, {Duration? retryAfter}) => switch (pause) {
+    OutboxPause.network => Backoff.delayFor(_networkLevel, random: jitter()),
+    OutboxPause.server => Backoff.delayFor(
+      _serverLevel,
+      random: jitter(),
+      schedule: Backoff.serverSchedule,
+      cap: Backoff.serverCap,
+    ),
+    OutboxPause.configuration => Backoff.delayFor(
+      _configurationLevel,
+      random: jitter(),
+      schedule: Backoff.configurationSchedule,
+      cap: Backoff.configurationCap,
+    ),
+    // Already clamped to [minRetryAfter, maxRetryAfter]; no jitter.
+    OutboxPause.retryAfter => retryAfter ?? minRetryAfter,
+    OutboxPause.none => throw ArgumentError.value(pause, 'pause', 'has no schedule'),
+  };
+
+  /// Holds ordinary entries back for [delay] after a failure of [pause]'s
+  /// kind, and moves that schedule one step on.
+  void _startPause(OutboxPause pause, Duration delay) {
     switch (pause) {
       case OutboxPause.network:
-        delay = Backoff.delayFor(_networkLevel++, random: jitter());
+        _networkLevel++;
       case OutboxPause.server:
-        delay = Backoff.delayFor(
-          _serverLevel++,
-          random: jitter(),
-          schedule: Backoff.serverSchedule,
-          cap: Backoff.serverCap,
-        );
+        _serverLevel++;
       case OutboxPause.configuration:
-        delay = Backoff.delayFor(
-          _configurationLevel++,
-          random: jitter(),
-          schedule: Backoff.configurationSchedule,
-          cap: Backoff.configurationCap,
-        );
-      // Already clamped to [minRetryAfter, maxRetryAfter]; no jitter.
+        _configurationLevel++;
       case OutboxPause.retryAfter:
-        delay = retryAfter ?? minRetryAfter;
       case OutboxPause.none:
-        throw ArgumentError.value(pause, 'pause', 'has no schedule');
+        break;
     }
     _pause = pause;
     _pauseUntil = Clock.now().toUtc().add(delay);
@@ -879,8 +984,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _pauseUntil = null;
   }
 
-  /// Nothing left to retry: every pause and schedule starts over.
+  /// Nothing left to retry: every pause, schedule and incident starts over.
   void _resetBackoff() {
+    _reportedIncidents.clear();
     _networkLevel = 0;
     _serverLevel = 0;
     _configurationLevel = 0;
@@ -957,18 +1063,24 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   /// The first Retry-After or configuration pause since the last delivery
   /// opens an incident and reports it; the rest of the incident is quiet.
+  /// So does the first server pause an online `/event` causes (row 2);
+  /// server failures of queued sends are not reported (row 3).
   /// [ErrorReporter.report] limits it further to one report per type and
   /// launch: the status is the only number in the message, so a lasting
   /// misconfiguration is one error per launch whatever the codes.
   void _reportPauseIncident(OutboxPause pause, int? status) {
     if (!_reportedIncidents.add(pause)) return;
-    final retryAfter = pause == OutboxPause.retryAfter;
+    final (message, level, outcome) = switch (pause) {
+      OutboxPause.retryAfter => ('Outbox paused by Retry-After on HTTP $status', 'warning', 'retry_after'),
+      OutboxPause.server => ('Outbox paused after HTTP $status on /event', 'warning', 'server_error'),
+      _ => ('Outbox paused: HTTP $status on /event', 'error', 'configuration'),
+    };
     ErrorReporter.instance.report(
-      message: retryAfter ? 'Outbox paused by Retry-After on HTTP $status' : 'Outbox paused: HTTP $status on /event',
-      level: retryAfter ? 'warning' : 'error',
+      message: message,
+      level: level,
       section: 'OutboxDispatcher',
       extra: {'status': status},
-      tags: {'category': 'delivery', 'outcome': retryAfter ? 'retry_after' : 'configuration'},
+      tags: {'category': 'delivery', 'outcome': outcome},
     );
   }
 

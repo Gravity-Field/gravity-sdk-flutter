@@ -95,6 +95,9 @@ void main() {
   Completer<void>? holdVisit;
   Completer<void>? holdEvent;
   var eventStatus = 200;
+  // While set, `/event` is recorded and its connection dropped unanswered:
+  // a network failure, which the online path still retries in place.
+  var dropEvent = false;
 
   PageContext ctx() => const PageContext(type: ContextType.cart, data: [], location: '/cart');
 
@@ -163,6 +166,11 @@ void main() {
       final path = request.uri.path;
       if (path == '/visit') await holdVisit?.future;
       if (path == '/event') await holdEvent?.future;
+      if (path == '/event' && dropEvent) {
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        socket.destroy();
+        return;
+      }
       if (path == '/event' && eventStatus != 200) {
         request.response.statusCode = eventStatus;
         request.response.write('{"msg":"unavailable"}');
@@ -412,7 +420,9 @@ void main() {
       if (!pausing.isCompleted) pausing.complete();
       return resume.future;
     };
-    eventStatus = 503;
+    // Only a network failure is retried in place: a 503 is not.
+    dropEvent = true;
+    addTearDown(() => dropEvent = false);
 
     final event = GravityRepo.instance.event(
       events: [CustomEvent(type: 'retried-v1', name: 'retried')],

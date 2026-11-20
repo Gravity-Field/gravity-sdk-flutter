@@ -241,6 +241,44 @@ void main() {
     });
   });
 
+  test('online postEventBody sends a 408, 429 or 5xx once and hands it back', () async {
+    final body = await api.buildEventBody([CustomEvent(type: 't', name: 'n')], null, ctx(), const Options());
+    for (final status in [408, 429, 500, 503]) {
+      recorded.clear();
+      statusQueue
+        ..clear()
+        ..addAll([status, 200]);
+      await expectLater(api.postEventBody(body), throwsA(isA<DioException>()), reason: '$status');
+      expect(recorded, hasLength(1), reason: '$status');
+      expect(sleeps, isEmpty, reason: '$status');
+      expect(successSignals, 0, reason: '$status');
+    }
+  });
+
+  test('online postEventBody still retries a network failure', () async {
+    final body = await api.buildEventBody([CustomEvent(type: 't', name: 'n')], null, ctx(), const Options());
+    final dead = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final deadPort = dead.port;
+    await dead.close(force: true);
+    GravitySDK.instance.setOptions(proxyUrl: 'http://127.0.0.1:$deadPort');
+    addTearDown(() => GravitySDK.instance.setOptions(proxyUrl: 'http://127.0.0.1:${server.port}'));
+
+    await expectLater(api.postEventBody(body), throwsA(isA<DioException>()));
+    expect(sleeps, const [Duration(seconds: 1), Duration(seconds: 2), Duration(seconds: 4)]);
+  });
+
+  test('/choose keeps retrying 503', () async {
+    statusQueue.addAll([503, 503]);
+    await api.chooseByCampaignId(
+      campaignId: 'c',
+      context: ctx(),
+      options: const Options(),
+      contentSettings: const ContentSettings(),
+    );
+    expect(recorded.where((r) => r.path == '/choose'), hasLength(3));
+    expect(sleeps, [const Duration(seconds: 1), const Duration(seconds: 2)]);
+  });
+
   test(
     'postEventBody sends the body as-is and deferred skips retry and signal',
     () async {

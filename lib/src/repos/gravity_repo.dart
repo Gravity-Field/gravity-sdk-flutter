@@ -6,8 +6,8 @@ import 'package:gravity_sdk/src/utils/in_app_presentation_gate.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:gravity_sdk/gravity_sdk.dart' show GravitySDK;
-import 'package:gravity_sdk/src/data/api/retry_class.dart';
 import 'package:gravity_sdk/src/data/batching/request_batcher.dart';
+import 'package:gravity_sdk/src/data/outbox/delivery_failure.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_entry.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_namespace.dart';
@@ -445,28 +445,38 @@ class GravityRepo {
       // A queue cleared meanwhile takes this event with it: nothing that
       // began before the clear may put itself back.
       final cleared = outbox.epoch != epoch;
-      final keep = !cleared && (!sent || classifyError(error) != RetryClass.permanent);
+      // Before our own request was on the wire the failure says nothing about
+      // this event. After it, the event stays queued unless the server
+      // refused it for good or answered 2xx (an unreadable success was still
+      // delivered).
+      final failure = sent ? classifyDeliveryFailure(error, now: Clock.now()) : null;
+      final keep = !cleared && (failure == null || _keepsEventQueued.contains(failure.kind));
       var queued = false;
+      var reported = false;
       if (keep && reserved != null) {
         // Already on disk: it stays there even if the queue was switched off
         // meanwhile (disabled only stops sending, it never drops entries).
-        outbox.release(reserved.id);
+        await outbox.release(reserved.id, failure: sent ? error : null, stackTrace: stackTrace);
         queued = true;
       } else if (keep && frozen != null && GravitySDK.instance.offlineQueue.enabled) {
         // Built but never reserved (storage refused, or the queue was off at
-        // the time): one more try to get it on disk. The epoch is checked
-        // inside the write, where a clear can no longer slip past it.
-        queued = await outbox.enqueue(
-          _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime),
-          precondition: () => outbox.epoch == epoch,
-        );
+        // the time): one more try to get it on disk, then handed over like a
+        // reserved one, so a server failure pauses the queue instead of
+        // waking it. The epoch is checked inside the write, where a clear can
+        // no longer slip past it.
+        final entry = _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime);
+        queued = await outbox.reserve(entry, precondition: () => outbox.epoch == epoch);
+        if (queued) await outbox.release(entry.id, failure: sent ? error : null, stackTrace: stackTrace);
       } else if (reserved != null) {
-        await outbox.discard(reserved.id);
+        // A refusal (row 7) of a stored entry goes into the dispatcher's
+        // drop summary; that is this failure's report.
+        reported = await outbox.discard(reserved.id, failure: sent && !cleared ? error : null);
       }
 
       // A queued event is not reported: the outbox dispatcher reports what
       // happens to the queue, not each event that went into it.
       if (queued) return const CampaignIdsResponse(user: User());
+      if (reported) rethrow;
       ErrorReporter.instance.report(
         message: ErrorReporter.messageForError(error),
         level: errorLevel(error),
@@ -482,6 +492,15 @@ class GravityRepo {
       rethrow;
     }
   }
+
+  /// Failures of an online `/event` after which the event waits in the
+  /// queue: the server may take it later.
+  static const _keepsEventQueued = {
+    DeliveryFailureKind.network,
+    DeliveryFailureKind.server,
+    DeliveryFailureKind.retryAfter,
+    DeliveryFailureKind.configuration,
+  };
 
   /// The frozen body with the session identity resolved for this send.
   static Map<String, dynamic> _withUser(

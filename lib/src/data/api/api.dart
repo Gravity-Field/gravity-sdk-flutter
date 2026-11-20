@@ -54,10 +54,14 @@ class Api {
   /// reports that repeating became pointless (the queue this request belongs
   /// to was cleared meanwhile), and the last error goes to the caller as it
   /// is. The first attempt is never held back by it.
+  ///
+  /// With [retryServerErrors] false only network failures are repeated: a
+  /// 408, 429 or 5xx goes to the caller after the first attempt.
   Future<T> _withRetry<T>(
     Future<T> Function() send, {
     bool signalSuccess = true,
     bool retry = true,
+    bool retryServerErrors = true,
     Duration? budget,
     bool Function()? stopRetry,
   }) async {
@@ -70,7 +74,9 @@ class Api {
       } catch (error) {
         if (!retry) rethrow;
         if (stopRetry != null && stopRetry()) rethrow;
-        if (classifyError(error) == RetryClass.permanent) rethrow;
+        final retryClass = classifyError(error);
+        if (retryClass == RetryClass.permanent) rethrow;
+        if (retryClass == RetryClass.server && !retryServerErrors) rethrow;
         if (attempt >= retryDelays.length) rethrow;
         final delay = retryDelays[attempt];
         if (Clock.now().add(delay).isAfter(deadline)) rethrow;
@@ -278,10 +284,12 @@ class Api {
     return jsonDecode(jsonEncode(raw)) as Map<String, dynamic>;
   }
 
-  /// Sends a body produced by [buildEventBody]. [deferred] is used by the
-  /// outbox: no transient retry (the outbox has its own backoff) and no
-  /// success signal (it would re-trigger the outbox). [apiKey], when given,
-  /// is sent instead of the current one.
+  /// Sends a body produced by [buildEventBody]. Online, only a network
+  /// failure is retried in place; a 408, 429 or 5xx goes back to the caller
+  /// at once, which leaves the event to the outbox and its server pause.
+  /// [deferred] is used by the outbox: no retry at all (the outbox has its
+  /// own backoff) and no success signal (it would re-trigger the outbox).
+  /// [apiKey], when given, is sent instead of the current one.
   Future<CampaignIdsResponse> postEventBody(
     Map<String, dynamic> body, {
     bool deferred = false,
@@ -295,6 +303,7 @@ class Api {
       () => _dio.post('$baseUrl/event', data: body, options: options),
       signalSuccess: !deferred,
       retry: !deferred,
+      retryServerErrors: false,
       stopRetry: stopRetry,
     );
     return CampaignIdsResponse.fromJson(response.data);
