@@ -320,6 +320,31 @@ void main() {
     expect((await readDiskOutbox()).first['attempts'], 3);
   });
 
+  test('replace from a snapshot without firstServerErrorAt keeps the stored one', () async {
+    final first = t0.add(const Duration(minutes: 3));
+    final store = newStore();
+    await store.append(entry('a'), maxEntries: 10);
+    await store.replace(store.head!.copyWith(attempts: 1, firstServerErrorAt: first));
+    // An older snapshot, taken before the first server failure.
+    await store.replace(entry('a').copyWith(attempts: 2));
+
+    expect(store.head!.firstServerErrorAt, first);
+    expect(store.head!.attempts, 2);
+    expect((await readDiskOutbox()).single['firstServerErrorAt'], '2026-08-28T11:03:00.000Z');
+  });
+
+  test('firstServerErrorAt survives a restart', () async {
+    final first = t0.add(const Duration(minutes: 3));
+    final store = newStore();
+    await store.append(entry('a'), maxEntries: 10);
+    await store.replace(store.head!.copyWith(attempts: 1, firstServerErrorAt: first));
+
+    final reloaded = newStore();
+    await reloaded.load();
+    expect(reloaded.head!.firstServerErrorAt, first);
+    expect(reloaded.head!.attempts, 1);
+  });
+
   test('row 15: adoptNamespace moves entries without a namespace and keeps their order', () async {
     final store = newStore();
     await store.append(entry('a', namespace: ''), maxEntries: 10);

@@ -35,6 +35,20 @@ void main() {
     expect(back.url, isNull);
   });
 
+  test('firstServerErrorAt round-trips as RFC 3339 UTC and is absent until set', () {
+    final entry = OutboxEntry(id: 'id-3', kind: OutboxKind.event, createdAt: created, body: const {});
+    expect(entry.toJson().containsKey('firstServerErrorAt'), isFalse);
+    expect(OutboxEntry.fromJson(entry.toJson())!.firstServerErrorAt, isNull);
+
+    final failed = entry.copyWith(firstServerErrorAt: DateTime.utc(2026, 8, 29, 12, 30, 0, 456));
+    final json = jsonDecode(jsonEncode(failed.toJson())) as Map<String, dynamic>;
+    expect(json['firstServerErrorAt'], '2026-08-29T12:30:00.456Z');
+    final back = OutboxEntry.fromJson(json)!;
+    expect(back.firstServerErrorAt, DateTime.utc(2026, 8, 29, 12, 30, 0, 456));
+    expect(back.copyWith(attempts: 3).firstServerErrorAt, back.firstServerErrorAt);
+    expect(OutboxEntry.fromJson({...json, 'firstServerErrorAt': 'garbage'})!.firstServerErrorAt, isNull);
+  });
+
   test('engagement entry keeps the url and has no body', () {
     final entry = OutboxEntry(
       id: 'id-2',

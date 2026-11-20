@@ -38,6 +38,12 @@ class ErrorReporter {
   static Future<String?> Function()? readStoredUserIdForTests;
 
   static const String _endpoint = 'https://sdk-sentry.gravityfield.ai/error';
+
+  /// Sends reports over HTTP to this address instead of sdk-sentry, so a test
+  /// can run the real transport against a loopback server. Only used while
+  /// [disableNetworkForTests] is off and there is no [sendOverride].
+  @visibleForTesting
+  static String? endpointForTests;
   static const int _maxErrorsPerMinute = 10;
   static const Duration _window = Duration(seconds: 60);
   static const int _maxMessageLength = 1000;
@@ -308,7 +314,7 @@ class ErrorReporter {
       }
       // Nothing is sent, as nothing would fail in production: the type stays.
       if (disableNetworkForTests) return true;
-      return _dio.post(_endpoint, data: payload).then((_) => true, onError: _isFinal);
+      return _dio.post(endpointForTests ?? _endpoint, data: payload).then((_) => true, onError: _isFinal);
     } catch (error) {
       return _isFinal(error);
     }

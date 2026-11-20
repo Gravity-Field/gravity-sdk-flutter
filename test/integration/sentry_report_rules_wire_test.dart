@@ -10,6 +10,7 @@ import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
+import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -181,24 +182,31 @@ void main() {
     expect(observed.where((r) => r.startsWith('Api.')), isEmpty);
   });
 
-  test('sentry rule 3/queue: five failed queue retries of /event with 500 send at most one report', () async {
+  test('sentry rule 3/queue: failed queue retries of /event with 500 send at most one report', () async {
+    final originalNow = Clock.now;
+    addTearDown(() => Clock.now = originalNow);
+    var now = DateTime.now().toUtc();
+    Clock.now = () => now;
     sdk.setOptions(proxyUrl: dead(), offlineQueue: const OfflineQueueSettings());
     await sdk.triggerEventNoShow(events: [CustomEvent(type: 'q', name: 'q')], pageContext: ctx());
     expect(await sdk.pendingDeliveries, 1);
 
     eventStatus = 500;
     sdk.setOptions(proxyUrl: 'http://127.0.0.1:${server.port}');
-    for (var i = 1; i <= 5; i++) {
+    const budget = OutboxDispatcher.retryBudgetAttempts;
+    for (var i = 1; i <= budget; i++) {
+      // The last attempt comes a day after the first server failure.
+      if (i == budget) now = now.add(OutboxDispatcher.retryBudgetAge);
       // Without the per-launch limit every retry could be reported again.
       ErrorReporter.instance.resetLaunchFingerprintsForTests();
       await sdk.flushQueue();
       expect(paths.where((p) => p == '/event'), hasLength(i), reason: 'flush $i reached the server');
-      if (i < 5) expect(observed, isEmpty, reason: 'after retry $i');
+      if (i < budget) expect(observed, isEmpty, reason: 'after retry $i');
     }
-    // The fifth failure exhausts the attempts: the dispatcher drops the entry
-    // and reports that once.
+    // Ten failures over 24 hours spend the retry budget: the dispatcher drops
+    // the entry and reports that once.
     expect(observed, hasLength(1), reason: '$observed');
-    expect(observed.single, 'OutboxDispatcher: Outbox dropped 1 entries: rejected');
+    expect(observed.single, 'OutboxDispatcher: Outbox dropped 1 entries: retry budget');
     expect(
       (reports.single['extra'] as Map)['error'],
       matches(RegExp(r'^DioException \[badResponse\] POST \S+/event -> 500$')),

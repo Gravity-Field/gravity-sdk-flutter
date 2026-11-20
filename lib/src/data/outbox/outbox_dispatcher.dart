@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:gravity_sdk/src/data/api/retry_class.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/outbox/backoff.dart';
+import 'package:gravity_sdk/src/data/outbox/delivery_failure.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_entry.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_store.dart';
 import 'package:gravity_sdk/src/models/external/offline_queue_settings.dart';
@@ -27,6 +28,29 @@ class OutboxNamespaceChanged implements Exception {
   const OutboxNamespaceChanged();
   @override
   String toString() => 'Outbox namespace changed during delivery';
+}
+
+/// Why ordinary entries are not being sent right now.
+enum OutboxPause {
+  /// Nothing holds the queue back.
+  none,
+
+  /// The last send did not reach the server. Any sign that the network is
+  /// back ends it: a successful request, the host's network hook, the return
+  /// to the foreground, [OutboxDispatcher.flush].
+  network,
+
+  /// The server failed the last send (408, 5xx, 429 without `Retry-After`),
+  /// or it failed on the device. Only its timer and
+  /// [OutboxDispatcher.flush] end it.
+  server,
+
+  /// The server asked to wait (`Retry-After`); even
+  /// [OutboxDispatcher.flush] waits.
+  retryAfter,
+
+  /// The SDK is misconfigured for the server; the whole queue waits.
+  configuration,
 }
 
 /// Drains ordinary entries FIFO. Modal retries have their own persisted retry
@@ -59,9 +83,14 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   static String _noNamespace() => '';
 
-  /// Server-side failures tolerated for optional events. Modal WRIMP retries
-  /// until queue expiry, so an outage cannot discard its frequency-cap event.
-  static const int maxServerAttempts = 5;
+  /// An entry the server keeps failing is dropped once it has failed this
+  /// many times *and* [retryBudgetAge] has passed since its first server
+  /// failure; either alone keeps it. Modal WRIMP is not subject to it: it
+  /// retries until its delivery window ends.
+  static const int retryBudgetAttempts = 10;
+
+  /// See [retryBudgetAttempts].
+  static const Duration retryBudgetAge = Duration(hours: 24);
 
   @visibleForTesting
   static Timer Function(Duration delay, void Function() callback) timerFactory = (delay, callback) =>
@@ -97,17 +126,26 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Timer? _modalTimer;
   final Set<String> _modalRetryOverrides = {};
   Timer? _timer;
-  int _backoffLevel = 0;
+
+  /// What holds ordinary entries back, and until when. The timer only wakes
+  /// the queue at [_pauseUntil]: in the background it is cancelled while the
+  /// pause itself stays.
+  OutboxPause _pause = OutboxPause.none;
+  DateTime? _pauseUntil;
+
+  /// Consecutive network and server pauses so far: the step of each
+  /// schedule. A delivery resets both.
+  int _networkLevel = 0;
+  int _serverLevel = 0;
+
+  /// The app is in the background: no pause timer runs, the pause waits for
+  /// [AppLifecycleState.resumed].
+  bool _inBackground = false;
   Future<void>? _draining;
   bool _started = false;
 
   /// A poke that arrived while a drain was finishing; honoured right after.
   bool _pokeRequested = false;
-
-  /// Why the current backoff pause was scheduled. A success elsewhere means
-  /// "the network is back", which only matters after a network failure: a
-  /// server that just answered 5xx is not helped by an early retry.
-  RetryClass? _pausedAfter;
 
   List<OutboxEntry> get snapshot => _store.snapshot();
 
@@ -160,7 +198,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
   int _sendAttempts = 0;
 
   @visibleForTesting
-  int get backoffLevel => _backoffLevel;
+  int get backoffLevel => max(_networkLevel, _serverLevel);
+
+  @visibleForTesting
+  OutboxPause get pause => _pause;
+
+  @visibleForTesting
+  DateTime? get pauseUntil => _pauseUntil;
 
   @visibleForTesting
   bool get isDraining => _draining != null;
@@ -374,7 +418,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   bool _networkWakeScheduled = false;
 
-  /// Optional host signal; coalesces bursts and preserves server-error pauses.
+  /// Optional host signal; coalesces bursts and preserves server pauses.
   void notifyNetworkAvailable() {
     if (_networkWakeScheduled) return;
     _networkWakeScheduled = true;
@@ -384,8 +428,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
     });
   }
 
-  /// A request elsewhere just succeeded: the network is back. Pierces a pause
-  /// caused by a network failure; a pause after a server error keeps ticking.
+  /// A Gravity API request elsewhere just succeeded: the network is back.
+  /// Ends a network pause; a server pause keeps ticking, since a server that
+  /// just failed is not helped by an early retry.
   void onRequestSucceeded() {
     _modalRetryOverrides.addAll(
       _store
@@ -393,18 +438,19 @@ class OutboxDispatcher with WidgetsBindingObserver {
           .where((entry) => entry.isModalImpression && entry.modalRetryOnNetworkRestore)
           .map((entry) => entry.id),
     );
-    if (_timer == null || _pausedAfter != RetryClass.server) _resetBackoff();
+    _endNetworkPause();
     poke();
   }
 
   /// The queue was switched on (or its limits changed): look at the disk now.
+  /// Like a successful request, it ends only a network pause.
   void onSettingsChanged() {
     _wakeModalRetries();
-    _resetBackoff();
+    _endNetworkPause();
     poke();
   }
 
-  /// Drains now, ignoring a pending backoff pause, and completes when the drain
+  /// Drains now, ending a network or server pause, and completes when the drain
   /// stops (queue empty or blocked by a failure). Guarantees one send attempt
   /// begun after the call: a drain already in flight is awaited first, and a
   /// fresh attempt follows it unless that drain sent something after the call
@@ -422,7 +468,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
     await (_draining ?? Future<void>.value());
     if (_sendAttempts > attemptsBefore) return;
 
-    _resetBackoff();
+    _endNetworkPause();
+    if (_pause == OutboxPause.server) _endPause();
     try {
       await _store.load();
       _reportUnreadable();
@@ -541,7 +588,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
             !entry.modalRetryAt!.isAfter(now)) {
           return entry;
         }
-      } else if (_settings().enabled && _timer == null) {
+      } else if (_settings().enabled && _pause == OutboxPause.none) {
         return entry;
       }
     }
@@ -630,37 +677,41 @@ class OutboxDispatcher with WidgetsBindingObserver {
           // to retry, and no pause for whatever gets queued next. A WRIMP
           // outlives the clear.
           if (epoch != _epoch && !entry.isModalImpression) return;
+          // The next two are handled before classifying: neither is a
+          // delivery failure, and the classifier would count them as local.
           // Not this queue's entry any more: no attempt, no pause, no drop.
           if (error is OutboxNamespaceChanged) return;
+          // The disk refused the identity the event needs: wait like for the
+          // network, without an attempt or a report.
           if (error is OutboxIdentityPersistenceFailure) {
-            _scheduleRetry(RetryClass.transient);
+            _schedulePause(OutboxPause.network);
             return;
           }
           if (entry.isModalImpression) {
             await _deferModal(entry, error, stackTrace, drops);
             continue;
           }
-          switch (classifyError(error)) {
-            case RetryClass.transient:
-              _scheduleRetry(RetryClass.transient);
+          final failure = classifyDeliveryFailure(error, now: Clock.now());
+          switch (failure.kind) {
+            case DeliveryFailureKind.network:
+              // The reporter turns TLS into one warning per launch and skips
+              // the rest of the network failures.
+              if (failure.isTls) _reportTlsFailure(error, stackTrace);
+              _schedulePause(OutboxPause.network);
               return;
-            case RetryClass.server:
-              // The sender may have written the identity it resolved onto the
-              // stored entry; count the attempt on that version, or the body
-              // just frozen would be replaced by the stale snapshot.
-              final current = _storedEntry(entry.id) ?? entry;
-              final updated = current.copyWith(attempts: current.attempts + 1);
-              if (updated.attempts >= maxServerAttempts) {
-                _dropped(updated);
-                drops.add('rejected', updated, error: error, stackTrace: stackTrace);
-                await _store.removeById(entry.id, reason: 'rejected');
-                continue;
-              }
-              await _store.replace(updated);
+            // A local exception is retried like a server failure. Retry-After
+            // is honoured separately later; until then it is an ordinary
+            // server failure.
+            case DeliveryFailureKind.local:
+            case DeliveryFailureKind.server:
+            case DeliveryFailureKind.retryAfter:
+              if (failure.kind == DeliveryFailureKind.local) _reportLocalFailure(error, stackTrace);
+              if (!await _countFailure(entry, error, stackTrace, drops)) continue;
               if (epoch != _epoch) return;
-              _scheduleRetry(RetryClass.server);
+              _schedulePause(OutboxPause.server);
               return;
-            case RetryClass.permanent:
+            case DeliveryFailureKind.configuration:
+            case DeliveryFailureKind.rejected:
               _dropped(entry);
               drops.add('rejected', entry, error: error, stackTrace: stackTrace);
               await _store.removeById(entry.id, reason: 'rejected');
@@ -671,7 +722,10 @@ class OutboxDispatcher with WidgetsBindingObserver {
         phase = 'after_delivery';
         if (epoch != _epoch && !entry.isModalImpression) return;
         await _store.removeById(entry.id);
-        if (!entry.isModalImpression) _backoffLevel = 0;
+        if (!entry.isModalImpression) {
+          _networkLevel = 0;
+          _serverLevel = 0;
+        }
         _log('delivered ${entry.kind.name} ${entry.id}, pending ${_store.length}');
       }
     } catch (error, stackTrace) {
@@ -682,21 +736,93 @@ class OutboxDispatcher with WidgetsBindingObserver {
     }
   }
 
-  void _scheduleRetry(RetryClass cause) {
+  /// Counts a server failure or local exception against the stored [entry]:
+  /// one more attempt, and the first failure time if it has none. Returns
+  /// false when that spends the retry budget and the entry was dropped.
+  Future<bool> _countFailure(OutboxEntry entry, Object error, StackTrace stackTrace, _Drops drops) async {
+    final now = Clock.now().toUtc();
+    // The sender may have written the identity it resolved onto the stored
+    // entry; count the attempt on that version, or the body just frozen
+    // would be replaced by the stale snapshot.
+    final current = _storedEntry(entry.id) ?? entry;
+    final first = current.firstServerErrorAt;
+    final updated = current.copyWith(
+      attempts: current.attempts + 1,
+      // A first failure in the future (the clock moved back) is clamped to
+      // now, like a creation time: the budget must not wait for that date.
+      firstServerErrorAt: first == null || first.isAfter(now) ? now : first,
+    );
+    if (updated.attempts >= retryBudgetAttempts &&
+        now.difference(updated.firstServerErrorAt!) >= retryBudgetAge) {
+      _dropped(updated);
+      drops.add('retry budget', updated, error: error, stackTrace: stackTrace);
+      await _store.removeById(entry.id, reason: 'retry budget');
+      return false;
+    }
+    await _store.replace(updated);
+    return true;
+  }
+
+  /// Holds ordinary entries back for the next step of [pause]'s schedule.
+  void _schedulePause(OutboxPause pause) {
+    final Duration delay;
+    switch (pause) {
+      case OutboxPause.network:
+        delay = Backoff.delayFor(_networkLevel++, random: jitter());
+      case OutboxPause.server:
+        delay = Backoff.delayFor(
+          _serverLevel++,
+          random: jitter(),
+          schedule: Backoff.serverSchedule,
+          cap: Backoff.serverCap,
+        );
+      case OutboxPause.none:
+      case OutboxPause.retryAfter:
+      case OutboxPause.configuration:
+        throw ArgumentError.value(pause, 'pause', 'has no schedule');
+    }
+    _pause = pause;
+    _pauseUntil = Clock.now().toUtc().add(delay);
+    _log('retry in ${delay.inSeconds}s (after ${pause.name}, network level $_networkLevel, server level $_serverLevel)');
+    _armPauseTimer(delay);
+  }
+
+  /// Wakes the queue when the current pause is over, [delay] from now. In
+  /// the background (a send that was on the wire failed after the app left)
+  /// only the pause is kept; the return to the foreground arms the timer.
+  void _armPauseTimer(Duration delay) {
     _cancelTimer();
-    final delay = Backoff.delayFor(_backoffLevel, random: jitter());
-    _backoffLevel++;
-    _pausedAfter = cause;
-    _log('retry in ${delay.inSeconds}s (level $_backoffLevel, after ${cause.name})');
+    if (_inBackground) return;
     _timer = timerFactory(delay, () {
       _timer = null;
+      _pause = OutboxPause.none;
+      _pauseUntil = null;
       poke();
     });
   }
 
-  void _resetBackoff() {
-    _backoffLevel = 0;
+  /// The longest a pause of [pause] kind can last: what is left of it after
+  /// the clock moved back is capped by it.
+  static Duration _pauseCap(OutboxPause pause) =>
+      pause == OutboxPause.server ? Backoff.serverCap : maxRetryAfter;
+
+  /// The network is back: a network pause is over and its schedule restarts.
+  void _endNetworkPause() {
+    _networkLevel = 0;
+    if (_pause == OutboxPause.network) _endPause();
+  }
+
+  void _endPause() {
     _cancelTimer();
+    _pause = OutboxPause.none;
+    _pauseUntil = null;
+  }
+
+  /// Nothing left to retry: every pause and schedule starts over.
+  void _resetBackoff() {
+    _networkLevel = 0;
+    _serverLevel = 0;
+    _endPause();
   }
 
   void _cancelTimer() {
@@ -717,11 +843,15 @@ class OutboxDispatcher with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
+        _inBackground = false;
         _wakeModalRetries();
-        _resetBackoff();
+        _endNetworkPause();
+        _resumePause();
         poke();
+      // The pause and its end time stay; [_resumePause] picks them up.
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
+        _inBackground = true;
         _cancelTimer();
         _modalTimer?.cancel();
         _modalTimer = null;
@@ -729,6 +859,52 @@ class OutboxDispatcher with WidgetsBindingObserver {
       case AppLifecycleState.hidden:
         break;
     }
+  }
+
+  /// Back in the foreground: a pause that is not over yet waits for the rest
+  /// of its time, at most its cap (the clock may have moved back meanwhile);
+  /// one that ended in the background is over now.
+  void _resumePause() {
+    final until = _pauseUntil;
+    if (_pause == OutboxPause.none || until == null) return;
+    final now = Clock.now().toUtc();
+    final cap = _pauseCap(_pause);
+    var remaining = until.difference(now);
+    if (remaining <= Duration.zero) {
+      _endPause();
+      return;
+    }
+    if (remaining > cap) {
+      remaining = cap;
+      _pauseUntil = now.add(cap);
+    }
+    _armPauseTimer(remaining);
+  }
+
+  /// [ErrorReporter.report] turns it into its one TLS warning per launch.
+  void _reportTlsFailure(Object error, StackTrace stackTrace) {
+    ErrorReporter.instance.report(
+      message: 'Outbox send failed: ${ErrorReporter.messageForError(error)}',
+      level: 'warning',
+      section: 'OutboxDispatcher.send',
+      stacktrace: stackTrace.toString(),
+      tags: const {'category': 'delivery'},
+      cause: error,
+    );
+  }
+
+  /// One report per exception type per launch: the type is all the message
+  /// carries.
+  void _reportLocalFailure(Object error, StackTrace stackTrace) {
+    _log('send failed locally: ${ErrorReporter.messageForError(error)}');
+    ErrorReporter.instance.report(
+      message: 'Outbox send failed locally: ${error.runtimeType}',
+      level: 'error',
+      section: 'OutboxDispatcher.send',
+      stacktrace: stackTrace.toString(),
+      extra: {'error': ErrorReporter.boundedErrorDescription(error)},
+      tags: const {'category': 'delivery', 'outcome': 'local_error'},
+    );
   }
 
   /// Per-entry side of a drop: the owner releases what it held for [entry]

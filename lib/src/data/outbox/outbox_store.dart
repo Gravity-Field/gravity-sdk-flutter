@@ -408,6 +408,8 @@ class OutboxStore {
         eventLifetime: entry.eventLifetime,
         namespace: stored.namespace,
         sequence: stored.sequence,
+        // Set once: a rewrite from an older snapshot cannot clear it.
+        firstServerErrorAt: entry.firstServerErrorAt ?? stored.firstServerErrorAt,
       );
       _entries[index] = updated;
       return _Change(true, writes: [updated]);

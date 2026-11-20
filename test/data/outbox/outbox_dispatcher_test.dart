@@ -235,22 +235,33 @@ void main() {
     expect(d.backoffLevel, 0);
   });
 
-  test('server failures count attempts and drop the entry after maxServerAttempts', () async {
+  test('server failures count attempts and drop the entry after 10 attempts and 24 hours', () async {
+    // Clock.now moves on with each fired timer, by the pause it waited.
+    var now = t0;
+    Clock.now = () => now;
     final d = dispatcher();
     await d.start();
-    failures.addAll(
-      List.generate(OutboxDispatcher.maxServerAttempts, (_) => dio(DioExceptionType.badResponse, status: 503)),
-    );
+    // Eleven failures: the tenth comes before 24 hours have passed, so the
+    // entry is kept; the eleventh, a day after the first, spends the budget.
+    failures.addAll(List.generate(11, (_) => dio(DioExceptionType.badResponse, status: 503)));
     await d.enqueue(entry('a'));
     await d.enqueue(entry('b'));
+    await pumpEventQueue();
 
-    for (var i = 0; i < OutboxDispatcher.maxServerAttempts; i++) {
-      await d.flush();
-      if (timers.isNotEmpty && timers.last.isActive) timers.last.fire();
+    for (var i = 0; i < 9; i++) {
+      now = now.add(timers.last.delay);
+      timers.last.fire();
+      await pumpEventQueue();
     }
-    await d.flush();
+    expect(store.head!.attempts, 10);
+    expect(now.difference(t0), lessThan(OutboxDispatcher.retryBudgetAge));
+    expect(sent, isEmpty);
 
-    expect(sent, ['b'], reason: 'a is dropped after 5 server failures, b is delivered');
+    now = t0.add(OutboxDispatcher.retryBudgetAge);
+    timers.last.fire();
+    await pumpEventQueue();
+
+    expect(sent, ['b'], reason: 'a is dropped by the retry budget, b is delivered');
     expect(await d.pendingCount, 0);
   });
 
@@ -362,13 +373,15 @@ void main() {
     expect(sent, ['a', 'b']);
   });
 
-  test('sender throwing a non-Dio error is permanent', () async {
+  test('sender throwing a non-Dio error is retried like a server error', () async {
     final d = dispatcher();
     await d.start();
     failures.add(StateError('boom'));
     await d.enqueue(entry('a'));
     await d.flush();
-    expect(await d.pendingCount, 0);
+    expect(await d.pendingCount, 1);
+    expect(store.head!.attempts, 1);
+    expect(d.pause, OutboxPause.server);
   });
 
   test('SocketException from the sender is transient', () async {

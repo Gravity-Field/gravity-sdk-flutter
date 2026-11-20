@@ -208,7 +208,18 @@ void main() {
   });
 
   test('a long non-Dio error is bounded in extra.error and loses its URL query', () async {
-    await store.append(entry('long'), maxEntries: 500);
+    // A local exception that spends the retry budget is dropped with it.
+    await store.append(
+      OutboxEntry(
+        id: 'long',
+        kind: OutboxKind.event,
+        createdAt: t0,
+        body: const {'id': 'long'},
+        attempts: OutboxDispatcher.retryBudgetAttempts - 1,
+        firstServerErrorAt: t0.subtract(OutboxDispatcher.retryBudgetAge),
+      ),
+      maxEntries: 500,
+    );
     failures.add(_LongError());
 
     final d = dispatcher();

@@ -16,6 +16,7 @@ class OutboxEntry {
     this.eventLifetime,
     this.namespace,
     this.sequence = 0,
+    this.firstServerErrorAt,
   });
 
   /// 2: one entry per key, with [namespace] and [sequence]. Version 1 entries
@@ -29,8 +30,9 @@ class OutboxEntry {
   /// UTC time the request was originally attempted.
   final DateTime createdAt;
 
-  /// Failures used for backoff: server failures for ordinary entries, all
-  /// retryable failures for modal WRIMP.
+  /// Failed sends counted against the entry: server failures and local
+  /// exceptions for ordinary entries (the retry budget), all retryable
+  /// failures for modal WRIMP (its backoff).
   final int attempts;
 
   /// Frozen request body for events/visits; captured context and retry
@@ -56,6 +58,10 @@ class OutboxEntry {
   /// sequence queued before. Ties (none in practice) fall back to
   /// [createdAt], then [id].
   final int sequence;
+
+  /// UTC time of the first server failure or local exception of this entry.
+  /// Set once and never moved: the retry budget counts from it.
+  final DateTime? firstServerErrorAt;
 
   /// The SharedPreferences key this entry is stored under.
   String get storageKey => '${Prefs.outboxEntryPrefix}${namespace ?? ''}:$id';
@@ -84,6 +90,7 @@ class OutboxEntry {
     String? namespace,
     int? sequence,
     DateTime? createdAt,
+    DateTime? firstServerErrorAt,
   }) => OutboxEntry(
     id: id,
     kind: kind,
@@ -95,6 +102,7 @@ class OutboxEntry {
     eventLifetime: eventLifetime,
     namespace: namespace ?? this.namespace,
     sequence: sequence ?? this.sequence,
+    firstServerErrorAt: firstServerErrorAt ?? this.firstServerErrorAt,
   );
 
   Map<String, dynamic> toJson() => {
@@ -108,6 +116,7 @@ class OutboxEntry {
     if (eventLifetime != null) 'eventLifetime': eventLifetime,
     'ns': ?namespace,
     'seq': sequence,
+    if (firstServerErrorAt != null) 'firstServerErrorAt': formatEventTime(firstServerErrorAt!),
   };
 
   /// Whether [json] was written by a newer SDK: such an entry is kept on disk
@@ -163,6 +172,7 @@ class OutboxEntry {
     final attempts = json['attempts'];
     final namespace = json['ns'];
     final sequence = json['seq'];
+    final firstServerError = json['firstServerErrorAt'];
     return OutboxEntry(
       id: id,
       kind: kind,
@@ -174,6 +184,7 @@ class OutboxEntry {
       anonymousGeneration: 0,
       namespace: namespace is String ? namespace : null,
       sequence: sequence is int ? sequence : 0,
+      firstServerErrorAt: firstServerError is String ? DateTime.tryParse(firstServerError)?.toUtc() : null,
     );
   }
 }
