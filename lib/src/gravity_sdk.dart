@@ -106,6 +106,8 @@ class GravitySDK {
   }) async {
     offlineQueue.validate();
     IdentityVersion.bump();
+    final queueChanged = !_initializedOnce || apiKey != this.apiKey || section != this.section;
+    _initializedOnce = true;
     this.apiKey = apiKey;
     this.section = section;
     this.productWidgetBuilder = productWidgetBuilder;
@@ -114,8 +116,21 @@ class GravitySDK {
 
     LoggerManager.instance.configure(logLevel);
 
-    await GravityRepo.instance.outbox.start();
+    final outbox = GravityRepo.instance.outbox;
+    await outbox.start();
+    // A new key or section may be what the server was waiting for, and
+    // entries of a key that came back are due again. The same ones again
+    // change nothing for the server: a pause it caused keeps its time and
+    // step.
+    if (queueChanged) {
+      outbox.onConfigurationChanged();
+    } else {
+      outbox.poke();
+    }
   }
+
+  /// Whether [initialize] ran before in this process.
+  bool _initializedOnce = false;
 
   void setOptions({
     Options? options,
@@ -135,6 +150,7 @@ class GravitySDK {
     if (isFetchContentOnTrack != null) {
       this.isFetchContentOnTrack = isFetchContentOnTrack;
     }
+    final proxyUrlChanged = proxyUrl != null && proxyUrl != this.proxyUrl;
     if (proxyUrl != null) {
       this.proxyUrl = proxyUrl;
     }
@@ -144,6 +160,12 @@ class GravitySDK {
     }
     if (staleContentTimeout != null) {
       this.staleContentTimeout = staleContentTimeout;
+    }
+    // Queued events go to the address current when they are sent: a new one
+    // may fix what the server refused. Before initialize() there is nothing
+    // to wake (see [_applyOfflineQueue]).
+    if (proxyUrlChanged && apiKey.isNotEmpty) {
+      GravityRepo.instance.outbox.onConfigurationChanged();
     }
   }
 
@@ -167,9 +189,13 @@ class GravitySDK {
     GravityRepo.instance.outbox.notifyNetworkAvailable();
   }
 
-  /// Forces queued delivery now, bypassing an existing backoff pause.
-  /// For network restoration use [notifyNetworkAvailable], which preserves
-  /// server-error pauses. Completes when empty or blocked by a failure.
+  /// Forces queued delivery now, ending a pause after a network failure, a
+  /// server error or a configuration error (401, 403, 404, 407, 3xx); the
+  /// growing pause after repeated server errors keeps its step. A pause the
+  /// server asked for with `Retry-After` is respected: no event is sent and
+  /// the call completes at once. For network restoration use
+  /// [notifyNetworkAvailable], which preserves server-error pauses.
+  /// Completes when empty or blocked by a failure.
   ///
   /// With [offlineQueue] disabled, only mandatory modal WRIMP is drained.
   /// A queued event without identity waits for the session initialisation that

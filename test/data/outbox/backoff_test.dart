@@ -51,6 +51,22 @@ void main() {
     );
   });
 
+  test('configuration schedule is 1m, 2m, 5m, 15m, 30m, 1h with a 1h cap that holds after jitter', () {
+    expect(Backoff.configurationSchedule, const [
+      Duration(minutes: 1),
+      Duration(minutes: 2),
+      Duration(minutes: 5),
+      Duration(minutes: 15),
+      Duration(minutes: 30),
+      Duration(hours: 1),
+    ]);
+    expect(Backoff.configurationCap, const Duration(hours: 1));
+    expect(
+      Backoff.delayFor(42, random: 0.999999, schedule: Backoff.configurationSchedule, cap: Backoff.configurationCap),
+      const Duration(hours: 1),
+    );
+  });
+
   test('jitter stays within ±20%', () {
     expect(Backoff.delayFor(0, random: 0.0), const Duration(seconds: 4));
     final upper = Backoff.delayFor(0, random: 0.999999);

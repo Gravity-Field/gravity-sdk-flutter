@@ -54,8 +54,8 @@ void main() {
   OutboxEntry entry(String id, {OutboxKind kind = OutboxKind.event, DateTime? createdAt}) =>
       OutboxEntry(id: id, kind: kind, createdAt: createdAt ?? t0, body: {'id': id});
 
-  DioException badResponse(int status) {
-    final options = RequestOptions(path: 'http://127.0.0.1/event', method: 'POST');
+  DioException badResponse(int status, {String path = '/event'}) {
+    final options = RequestOptions(path: 'http://127.0.0.1$path', method: 'POST');
     return DioException(
       requestOptions: options,
       type: DioExceptionType.badResponse,
@@ -192,7 +192,7 @@ void main() {
     await store.append(entry('ok'), maxEntries: 500);
     failures
       ..add(badResponse(400))
-      ..add(badResponse(422));
+      ..add(badResponse(400));
 
     final d = dispatcher();
     await d.start();
@@ -201,7 +201,7 @@ void main() {
     expect(delivered, ['ok']);
     expect(droppedIds, ['a', 'b']);
     expect(sent, hasLength(1), reason: '$sent');
-    expect(sent.single['message'], 'Outbox dropped 2 entries: rejected');
+    expect(sent.single['message'], 'Outbox dropped 2 entries: HTTP 400');
     expect(sent.single['extra'], containsPair('count', 2));
     expect((sent.single['extra'] as Map)['error'], contains('-> 400'));
     expect(() => jsonEncode(sent.single), returnsNormally);
@@ -235,12 +235,32 @@ void main() {
     expect(extra['errors'], [error]);
   });
 
+  test('400 and 422 in one pass drop both entries and send exactly one summary', () async {
+    await store.append(entry('a'), maxEntries: 500);
+    await store.append(entry('b'), maxEntries: 500);
+    await store.append(entry('ok'), maxEntries: 500);
+    failures
+      ..add(badResponse(400))
+      ..add(badResponse(422));
+
+    final d = dispatcher();
+    await d.start();
+    await d.flush();
+
+    expect(delivered, ['ok']);
+    expect(droppedIds, ['a', 'b']);
+    expect(store.snapshot(), isEmpty);
+    // One report type for every code: the launch rule lets the first through.
+    expect(sent, hasLength(1), reason: '$sent');
+    expect(sent.single['message'], 'Outbox dropped 1 entries: HTTP 400');
+  });
+
   test('a summary lists at most five distinct error descriptions', () async {
     for (var i = 0; i < 7; i++) {
       await store.append(entry('r$i'), maxEntries: 500);
     }
-    // r0 and r1 fail the same way; r2..r6 add five more distinct statuses.
-    failures.addAll([400, 400, 401, 402, 403, 404, 405].map(badResponse));
+    // r0 and r1 fail the same way; r2..r6 add five more distinct failures.
+    failures.addAll(['/a', '/a', '/b', '/c', '/d', '/e', '/f'].map((path) => badResponse(400, path: path)));
 
     final d = dispatcher();
     await d.start();
@@ -249,10 +269,10 @@ void main() {
     expect(drops(), hasLength(1), reason: '$sent');
     final extra = drops().single['extra'] as Map;
     expect(extra['count'], 7);
-    expect(extra['error'], endsWith('-> 400'));
+    expect(extra['error'], endsWith('/a -> 400'));
     final errors = (extra['errors'] as List).cast<String>();
     expect(errors, hasLength(5));
-    expect(errors.map((e) => e.split(' -> ').last), ['400', '401', '402', '403', '404']);
+    expect(errors.map((e) => Uri.parse(e.split(' ')[3]).path), ['/a', '/b', '/c', '/d', '/e']);
   });
 
   test('a summary without an error has neither error nor errors', () async {

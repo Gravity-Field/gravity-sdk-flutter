@@ -45,18 +45,23 @@ enum OutboxPause {
   /// [OutboxDispatcher.flush] end it.
   server,
 
-  /// The server asked to wait (`Retry-After`); even
+  /// The server asked to wait (429 or 503 with `Retry-After`): exactly that
+  /// long, without counting an attempt. Only its timer ends it; even
   /// [OutboxDispatcher.flush] waits.
   retryAfter,
 
-  /// The SDK is misconfigured for the server; the whole queue waits.
+  /// The SDK is set up wrongly for the server (401, 403, 404, 407 or a
+  /// redirect on `/event`): the whole queue waits, 1 min … 1 h, without
+  /// counting or dropping anything. A new initialize, a proxyUrl change
+  /// ([OutboxDispatcher.onConfigurationChanged]), [OutboxDispatcher.flush]
+  /// and its timer end it.
   configuration,
 }
 
 /// Drains ordinary entries FIFO. Modal retries have their own persisted retry
 /// times in the same store, so a failed WRIMP cannot block later entries. Wake-up signals: app start, return to foreground, any
 /// successful online request, a backoff timer, the queue being switched on,
-/// and an explicit flush.
+/// a new initialize or proxyUrl, and an explicit flush.
 ///
 /// The online path persists an entry *before* sending it ([reserve]) and
 /// removes it on success ([complete]); while it is reserved the drain steps
@@ -133,10 +138,19 @@ class OutboxDispatcher with WidgetsBindingObserver {
   OutboxPause _pause = OutboxPause.none;
   DateTime? _pauseUntil;
 
-  /// Consecutive network and server pauses so far: the step of each
-  /// schedule. A delivery resets both.
+  /// Consecutive network, server and configuration pauses so far: the step
+  /// of each schedule. A delivery resets all of them.
   int _networkLevel = 0;
   int _serverLevel = 0;
+  int _configurationLevel = 0;
+
+  /// Retry-After and configuration pauses reported since the last delivery:
+  /// one report per incident, which a delivery ends.
+  final Set<OutboxPause> _reportedIncidents = {};
+
+  /// Bumped by [onConfigurationChanged]: a configuration failure of a send
+  /// begun under an older setup says nothing about the current one.
+  int _configurationGeneration = 0;
 
   /// The app is in the background: no pause timer runs, the pause waits for
   /// [AppLifecycleState.resumed].
@@ -450,11 +464,29 @@ class OutboxDispatcher with WidgetsBindingObserver {
     poke();
   }
 
-  /// Drains now, ending a network or server pause, and completes when the drain
-  /// stops (queue empty or blocked by a failure). Guarantees one send attempt
-  /// begun after the call: a drain already in flight is awaited first, and a
-  /// fresh attempt follows it unless that drain sent something after the call
-  /// anyway. Never throws.
+  /// A new api key, section or proxyUrl: what the server refused may work
+  /// now, and a network failure on the old route says nothing about the new
+  /// one. Ends a configuration or network pause and drains. The configuration
+  /// schedule keeps its step (only a delivery resets it), so a setup that is
+  /// still wrong keeps backing off. Server and Retry-After pauses keep
+  /// ticking: they are about the server, not about this setup.
+  void onConfigurationChanged() {
+    _configurationGeneration++;
+    _endNetworkPause();
+    if (_pause == OutboxPause.configuration) _endPause();
+    poke();
+  }
+
+  /// Drains now, ending a network, server or configuration pause, and
+  /// completes when the drain stops (queue empty or blocked by a failure).
+  /// The schedules keep their step: a server that still fails continues
+  /// where it left off. Guarantees one send attempt begun after the call: a
+  /// drain already in flight is awaited first, and a fresh attempt follows it
+  /// unless that drain sent something after the call anyway. Never throws.
+  ///
+  /// A Retry-After pause is the exception: the server asked for it, so no
+  /// event is sent and the pause keeps its end; only due modal WRIMP, which
+  /// queue pauses never hold back, goes out, and the call then completes.
   Future<void> flush() async {
     // Optional buffering may be disabled while mandatory WRIMP still drains.
     // With no mandatory entries, preserve the disabled queue's no-op behavior.
@@ -469,7 +501,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     if (_sendAttempts > attemptsBefore) return;
 
     _endNetworkPause();
-    if (_pause == OutboxPause.server) _endPause();
+    if (_pause == OutboxPause.server || _pause == OutboxPause.configuration) _endPause();
     try {
       await _store.load();
       _reportUnreadable();
@@ -670,6 +702,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
         _modalRetryOverrides.remove(entry.id);
         _sendAttempts++;
         final epoch = _epoch;
+        final configuration = _configurationGeneration;
         try {
           await _sender(entry);
         } catch (error, stackTrace) {
@@ -699,22 +732,33 @@ class OutboxDispatcher with WidgetsBindingObserver {
               if (failure.isTls) _reportTlsFailure(error, stackTrace);
               _schedulePause(OutboxPause.network);
               return;
-            // A local exception is retried like a server failure. Retry-After
-            // is honoured separately later; until then it is an ordinary
-            // server failure.
+            // A local exception is retried like a server failure.
             case DeliveryFailureKind.local:
             case DeliveryFailureKind.server:
-            case DeliveryFailureKind.retryAfter:
               if (failure.kind == DeliveryFailureKind.local) _reportLocalFailure(error, stackTrace);
               if (!await _countFailure(entry, error, stackTrace, drops)) continue;
               if (epoch != _epoch) return;
               _schedulePause(OutboxPause.server);
               return;
+            // The server said how long to wait: not an attempt of the entry.
+            case DeliveryFailureKind.retryAfter:
+              _reportPauseIncident(OutboxPause.retryAfter, failure.status);
+              _schedulePause(OutboxPause.retryAfter, retryAfter: failure.retryAfter);
+              return;
+            // Not this entry's fault: every entry would get the same answer.
+            // Nothing is counted or dropped.
             case DeliveryFailureKind.configuration:
+              // The app changed the key or address while this was on the
+              // wire: try the new setup at once.
+              if (configuration != _configurationGeneration) continue;
+              _reportPauseIncident(OutboxPause.configuration, failure.status);
+              _schedulePause(OutboxPause.configuration);
+              return;
             case DeliveryFailureKind.rejected:
+              final reason = 'HTTP ${failure.status}';
               _dropped(entry);
-              drops.add('rejected', entry, error: error, stackTrace: stackTrace);
-              await _store.removeById(entry.id, reason: 'rejected');
+              drops.add(reason, entry, error: error, stackTrace: stackTrace);
+              await _store.removeById(entry.id, reason: reason);
               continue;
           }
         }
@@ -725,6 +769,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
         if (!entry.isModalImpression) {
           _networkLevel = 0;
           _serverLevel = 0;
+          _configurationLevel = 0;
+          _reportedIncidents.clear();
         }
         _log('delivered ${entry.kind.name} ${entry.id}, pending ${_store.length}');
       }
@@ -763,8 +809,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
     return true;
   }
 
-  /// Holds ordinary entries back for the next step of [pause]'s schedule.
-  void _schedulePause(OutboxPause pause) {
+  /// Holds ordinary entries back for the next step of [pause]'s schedule,
+  /// or, for [OutboxPause.retryAfter], exactly [retryAfter].
+  void _schedulePause(OutboxPause pause, {Duration? retryAfter}) {
     final Duration delay;
     switch (pause) {
       case OutboxPause.network:
@@ -776,14 +823,25 @@ class OutboxDispatcher with WidgetsBindingObserver {
           schedule: Backoff.serverSchedule,
           cap: Backoff.serverCap,
         );
-      case OutboxPause.none:
-      case OutboxPause.retryAfter:
       case OutboxPause.configuration:
+        delay = Backoff.delayFor(
+          _configurationLevel++,
+          random: jitter(),
+          schedule: Backoff.configurationSchedule,
+          cap: Backoff.configurationCap,
+        );
+      // Already clamped to [minRetryAfter, maxRetryAfter]; no jitter.
+      case OutboxPause.retryAfter:
+        delay = retryAfter ?? minRetryAfter;
+      case OutboxPause.none:
         throw ArgumentError.value(pause, 'pause', 'has no schedule');
     }
     _pause = pause;
     _pauseUntil = Clock.now().toUtc().add(delay);
-    _log('retry in ${delay.inSeconds}s (after ${pause.name}, network level $_networkLevel, server level $_serverLevel)');
+    _log(
+      'retry in ${delay.inSeconds}s (after ${pause.name}, network level $_networkLevel, '
+      'server level $_serverLevel, configuration level $_configurationLevel)',
+    );
     _armPauseTimer(delay);
   }
 
@@ -803,8 +861,11 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   /// The longest a pause of [pause] kind can last: what is left of it after
   /// the clock moved back is capped by it.
-  static Duration _pauseCap(OutboxPause pause) =>
-      pause == OutboxPause.server ? Backoff.serverCap : maxRetryAfter;
+  static Duration _pauseCap(OutboxPause pause) => switch (pause) {
+    OutboxPause.server => Backoff.serverCap,
+    OutboxPause.configuration => Backoff.configurationCap,
+    OutboxPause.none || OutboxPause.network || OutboxPause.retryAfter => maxRetryAfter,
+  };
 
   /// The network is back: a network pause is over and its schedule restarts.
   void _endNetworkPause() {
@@ -822,6 +883,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   void _resetBackoff() {
     _networkLevel = 0;
     _serverLevel = 0;
+    _configurationLevel = 0;
     _endPause();
   }
 
@@ -890,6 +952,23 @@ class OutboxDispatcher with WidgetsBindingObserver {
       stacktrace: stackTrace.toString(),
       tags: const {'category': 'delivery'},
       cause: error,
+    );
+  }
+
+  /// The first Retry-After or configuration pause since the last delivery
+  /// opens an incident and reports it; the rest of the incident is quiet.
+  /// [ErrorReporter.report] limits it further to one report per type and
+  /// launch: the status is the only number in the message, so a lasting
+  /// misconfiguration is one error per launch whatever the codes.
+  void _reportPauseIncident(OutboxPause pause, int? status) {
+    if (!_reportedIncidents.add(pause)) return;
+    final retryAfter = pause == OutboxPause.retryAfter;
+    ErrorReporter.instance.report(
+      message: retryAfter ? 'Outbox paused by Retry-After on HTTP $status' : 'Outbox paused: HTTP $status on /event',
+      level: retryAfter ? 'warning' : 'error',
+      section: 'OutboxDispatcher',
+      extra: {'status': status},
+      tags: {'category': 'delivery', 'outcome': retryAfter ? 'retry_after' : 'configuration'},
     );
   }
 

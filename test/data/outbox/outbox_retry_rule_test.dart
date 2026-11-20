@@ -66,6 +66,29 @@ void main() {
 
   DioException http503() => dio(DioExceptionType.badResponse, status: 503);
 
+  /// An HTTP error answer, with a `Retry-After` header when [retryAfter] is set.
+  DioException http(int status, {String? retryAfter}) {
+    final options = RequestOptions(path: 'http://127.0.0.1/event', method: 'POST');
+    return DioException(
+      requestOptions: options,
+      type: DioExceptionType.badResponse,
+      response: Response(
+        requestOptions: options,
+        statusCode: status,
+        headers: Headers.fromMap({
+          if (retryAfter != null) 'retry-after': [retryAfter],
+        }),
+      ),
+    );
+  }
+
+  OutboxEntry modal(String id) => OutboxEntry(
+    id: id,
+    kind: OutboxKind.engagement,
+    createdAt: t0,
+    body: {'id': id, 'modalImpression': true},
+  );
+
   OutboxEntry entry(String id, {int attempts = 0, DateTime? firstServerErrorAt}) => OutboxEntry(
     id: id,
     kind: OutboxKind.event,
@@ -102,6 +125,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     ErrorReporter.disableNetworkForTests = true;
     ErrorReporter.instance.resetLaunchFingerprintsForTests();
+    // The clock stands at t0 in every test: the minute never ends.
+    ErrorReporter.instance.resetRateLimitForTests();
     LoggerManager.instance.configure(LogLevel.none);
     await SessionManager.instance.restoreUserId('retry-rule-user');
     store = OutboxStore(prefs: Prefs.forTesting());
@@ -519,5 +544,405 @@ void main() {
     expect(senderCalls, 1);
     expect(d.pause, OutboxPause.network);
     expect(timers.single.isActive, isTrue);
+  });
+
+  group('row 4: Retry-After', () {
+    List<Map<String, dynamic>> retryAfterReports() =>
+        sent.where((p) => (p['message'] as String).startsWith('Outbox paused by Retry-After')).toList();
+
+    test('row 4: 429 with Retry-After 120 waits exactly 120 s without counting', () async {
+      final d = await failOnce(http(429, retryAfter: '120'));
+
+      expect(timers.last.delay, const Duration(seconds: 120));
+      expect(store.snapshot().single.attempts, 0);
+      expect(stored().firstServerErrorAt, isNull);
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(d.pauseUntil, t0.add(const Duration(seconds: 120)));
+    });
+
+    test('row 4: Retry-After is clamped to [1 s, 1 h]', () async {
+      failures.addAll([http(429, retryAfter: '0'), http(429, retryAfter: '7200'), http(503, retryAfter: '30')]);
+      final d = dispatcher();
+      await d.start();
+      await d.enqueue(entry('a'));
+      await settle();
+      timers.last.fire();
+      await settle();
+      timers.last.fire();
+      await settle();
+
+      expect(senderCalls, 3);
+      expect(timers.map((t) => t.delay), const [Duration(seconds: 1), Duration(hours: 1), Duration(seconds: 30)]);
+      expect(stored().attempts, 0);
+      expect(d.pause, OutboxPause.retryAfter);
+    });
+
+    test('row 4: Retry-After does not climb the server ladder', () async {
+      failures.addAll([http(429, retryAfter: '10'), http503()]);
+      final d = dispatcher();
+      await d.start();
+      await d.enqueue(entry('a'));
+      await settle();
+      timers.last.fire();
+      await settle();
+
+      expect(timers.last.delay, const Duration(seconds: 5), reason: 'the first step of the server schedule');
+      expect(stored().attempts, 1);
+      expect(d.pause, OutboxPause.server);
+    });
+
+    test('row 4: one warning per Retry-After incident', () async {
+      failures.addAll(List.generate(3, (_) => http(429, retryAfter: '10')));
+      final d = dispatcher();
+      await d.start();
+      await d.enqueue(entry('a'));
+      await settle();
+      // The incident, not only the launch rule, holds the next ones back.
+      ErrorReporter.instance.resetLaunchFingerprintsForTests();
+      for (var i = 0; i < 2; i++) {
+        timers.last.fire();
+        await settle();
+      }
+
+      expect(senderCalls, 3);
+      expect(d.pause, OutboxPause.retryAfter);
+      final reports = retryAfterReports();
+      expect(reports, hasLength(1));
+      expect(reports.single['level'], 'warning');
+      expect(reports.single['message'], 'Outbox paused by Retry-After on HTTP 429');
+      expect((reports.single['tags'] as Map)['section'], 'OutboxDispatcher');
+    });
+
+    test('row 4: a delivery ends the incident; the next one may report again', () async {
+      failures.add(http(429, retryAfter: '10'));
+      final d = dispatcher();
+      await d.start();
+      await d.enqueue(entry('a'));
+      await settle();
+      timers.last.fire();
+      await settle();
+      expect(delivered, ['a']);
+
+      ErrorReporter.instance.resetLaunchFingerprintsForTests();
+      failures.add(http(503, retryAfter: '10'));
+      await d.enqueue(entry('b'));
+      await settle();
+
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(retryAfterReports().map((r) => r['message']), [
+        'Outbox paused by Retry-After on HTTP 429',
+        'Outbox paused by Retry-After on HTTP 503',
+      ]);
+    });
+
+    test('row 4: a successful request does not shorten Retry-After', () async {
+      final d = await failOnce(http(429, retryAfter: '120'));
+
+      d.onRequestSucceeded();
+      d.notifyNetworkAvailable();
+      d.onSettingsChanged();
+      await settle();
+
+      expect(senderCalls, 1);
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(d.pauseUntil, t0.add(const Duration(seconds: 120)));
+      expect(timers.single.isActive, isTrue);
+    });
+
+    test('row 4: flushQueue respects Retry-After', () async {
+      final d = await failOnce(http(429, retryAfter: '120'));
+
+      await d.flush();
+
+      expect(senderCalls, 1);
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(d.pauseUntil, t0.add(const Duration(seconds: 120)));
+
+      now = t0.add(const Duration(seconds: 120));
+      timers.last.fire();
+      await settle();
+      expect(delivered, ['a']);
+      expect(d.pause, OutboxPause.none);
+    });
+
+    test('flushQueue called repeatedly during Retry-After sends nothing and does not spin', () async {
+      final d = await failOnce(http(429, retryAfter: '600'));
+      final until = d.pauseUntil;
+
+      for (var i = 0; i < 50; i++) {
+        await d.flush();
+      }
+
+      expect(senderCalls, 1);
+      expect(timers.where((t) => t.isActive), hasLength(1));
+      expect(timers, hasLength(1), reason: 'no timer was re-armed');
+      expect(d.pauseUntil, until);
+      expect(d.isIdle, isTrue);
+    });
+
+    test('row 4: flushQueue still drains WRIMP during Retry-After', () async {
+      final d = await failOnce(http(429, retryAfter: '120'));
+      await store.append(modal('m'), maxEntries: 500);
+
+      await d.flush();
+
+      expect(delivered, ['m']);
+      expect(senderCalls, 2);
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(stored().id, 'a');
+    });
+
+    test('row 4: a proxyUrl change does not lift Retry-After', () async {
+      final d = await failOnce(http(429, retryAfter: '120'));
+
+      d.onConfigurationChanged();
+      await settle();
+
+      expect(senderCalls, 1);
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(timers.single.isActive, isTrue);
+    });
+
+    test('row 4: the return to the foreground waits for the rest of Retry-After', () async {
+      final d = await failOnce(http(429, retryAfter: '120'));
+      d.didChangeAppLifecycleState(AppLifecycleState.paused);
+
+      now = t0.add(const Duration(seconds: 100));
+      d.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await settle();
+
+      expect(senderCalls, 1);
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(timers.last.isActive, isTrue);
+      expect(timers.last.delay, const Duration(seconds: 20));
+    });
+  });
+
+  group('row 6: configuration pause', () {
+    List<Map<String, dynamic>> configurationReports() =>
+        sent.where((p) => (p['message'] as String).startsWith('Outbox paused: HTTP')).toList();
+
+    /// Two queued entries; the first gets [failure] and stops the queue.
+    Future<OutboxDispatcher> pausedBy(Object failure) async {
+      await store.append(entry('a'), maxEntries: 500);
+      await store.append(entry('b'), maxEntries: 500);
+      failures.add(failure);
+      final d = dispatcher();
+      await d.start();
+      await settle();
+      expect(d.pause, OutboxPause.configuration);
+      expect(senderCalls, 1);
+      return d;
+    }
+
+    test('row 6: 401 pauses the whole queue 1 min → … → 1 h, entries kept and not counted', () async {
+      final d = await pausedBy(http(401));
+      failures.addAll(List.generate(6, (_) => http(401)));
+      for (var i = 0; i < 6; i++) {
+        timers.last.fire();
+        await settle();
+      }
+
+      expect(senderCalls, 7, reason: 'only the head is tried; b waits behind the pause');
+      expect(timers.map((t) => t.delay), const [
+        Duration(minutes: 1),
+        Duration(minutes: 2),
+        Duration(minutes: 5),
+        Duration(minutes: 15),
+        Duration(minutes: 30),
+        Duration(hours: 1),
+        Duration(hours: 1),
+      ]);
+      expect(store.snapshot().map((e) => e.id), ['a', 'b']);
+      expect(store.snapshot().map((e) => e.attempts), [0, 0]);
+      expect(store.snapshot().map((e) => e.firstServerErrorAt), [null, null]);
+      expect(d.pause, OutboxPause.configuration);
+      expect(d.pauseUntil, t0.add(const Duration(hours: 1)));
+    });
+
+    test('row 6: 403, 404, 407, 301 and 307 are configuration failures too', () async {
+      for (final status in [403, 404, 407, 301, 307]) {
+        failures.add(http(status));
+      }
+      final d = dispatcher();
+      await d.start();
+      await d.enqueue(entry('a'));
+      await settle();
+      expect(d.pause, OutboxPause.configuration);
+      for (var i = 0; i < 4; i++) {
+        timers.last.fire();
+        await settle();
+        expect(d.pause, OutboxPause.configuration);
+      }
+
+      expect(senderCalls, 5);
+      expect(stored().attempts, 0);
+      expect(delivered, isEmpty);
+    });
+
+    test('row 6: a configuration change lifts the pause and sends at once', () async {
+      final d = await pausedBy(http(401));
+
+      d.onConfigurationChanged();
+      await settle();
+
+      expect(delivered, ['a', 'b']);
+      expect(d.pause, OutboxPause.none);
+      expect(timers.single.isActive, isFalse);
+    });
+
+    test('row 6: a configuration change lifts the pause but the ladder continues', () async {
+      final d = await pausedBy(http(401));
+      failures.add(http(401));
+      timers.last.fire();
+      await settle();
+      expect(timers.last.delay, const Duration(minutes: 2));
+
+      failures.add(http(404));
+      d.onConfigurationChanged();
+      await settle();
+
+      expect(senderCalls, 3);
+      expect(d.pause, OutboxPause.configuration);
+      expect(timers.last.delay, const Duration(minutes: 5), reason: 'only a delivery restarts the ladder');
+    });
+
+    test('row 6: a configuration change ends a network pause too', () async {
+      final d = await failOnce(dio(DioExceptionType.connectionError));
+      expect(d.pause, OutboxPause.network);
+
+      d.onConfigurationChanged();
+      await settle();
+
+      expect(delivered, ['a']);
+      expect(d.pause, OutboxPause.none);
+    });
+
+    test('row 6: a configuration change leaves a server pause alone', () async {
+      final d = await failOnce(http503());
+
+      d.onConfigurationChanged();
+      await settle();
+
+      expect(senderCalls, 1);
+      expect(d.pause, OutboxPause.server);
+      expect(timers.single.isActive, isTrue);
+    });
+
+    test('row 6: an answer about the setup before a change does not pause the new one', () async {
+      final onWire = Completer<void>();
+      final d = OutboxDispatcher(
+        store: store,
+        sender: (e) async {
+          senderCalls++;
+          if (senderCalls == 1) {
+            await onWire.future;
+            throw http(401);
+          }
+          delivered.add(e.id);
+        },
+        settings: () => const OfflineQueueSettings(),
+      );
+      await d.start();
+      await d.enqueue(entry('a'));
+      await settle();
+      expect(senderCalls, 1);
+
+      d.onConfigurationChanged();
+      onWire.complete();
+      await settle();
+
+      expect(delivered, ['a']);
+      expect(d.pause, OutboxPause.none);
+      expect(timers, isEmpty);
+    });
+
+    test('row 6: flushQueue and the timer lift the pause', () async {
+      final d = await pausedBy(http(401));
+      await d.flush();
+      expect(delivered, ['a', 'b']);
+      expect(d.pause, OutboxPause.none);
+
+      failures.add(http(403));
+      await d.enqueue(entry('c'));
+      await settle();
+      expect(d.pause, OutboxPause.configuration);
+      expect(timers.last.delay, const Duration(minutes: 1), reason: 'a delivery restarted the ladder');
+      timers.last.fire();
+      await settle();
+      expect(delivered, ['a', 'b', 'c']);
+      expect(d.pause, OutboxPause.none);
+    });
+
+    test('row 6: success, notifyNetworkAvailable and resume do not lift it', () async {
+      final d = await pausedBy(http(401));
+      final until = d.pauseUntil;
+
+      d.onRequestSucceeded();
+      d.notifyNetworkAvailable();
+      d.onSettingsChanged();
+      await settle();
+      d.didChangeAppLifecycleState(AppLifecycleState.paused);
+      now = t0.add(const Duration(seconds: 20));
+      d.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await settle();
+
+      expect(senderCalls, 1);
+      expect(d.pause, OutboxPause.configuration);
+      expect(d.pauseUntil, until);
+      expect(timers.last.isActive, isTrue);
+      expect(timers.last.delay, const Duration(seconds: 40));
+    });
+
+    test('row 6: one configuration error report per launch', () async {
+      final d = await pausedBy(http(401));
+      failures.addAll([http(401), http(401)]);
+      for (var i = 0; i < 2; i++) {
+        timers.last.fire();
+        await settle();
+      }
+      timers.last.fire();
+      await settle();
+      expect(delivered, ['a', 'b']);
+
+      failures.addAll([http(403), http(403)]);
+      await d.enqueue(entry('c'));
+      await settle();
+      timers.last.fire();
+      await settle();
+      expect(d.pause, OutboxPause.configuration);
+      expect(senderCalls, 7);
+
+      final reports = configurationReports();
+      expect(reports, hasLength(1));
+      expect(reports.single['level'], 'error');
+      expect(reports.single['message'], 'Outbox paused: HTTP 401 on /event');
+      expect((reports.single['tags'] as Map)['section'], 'OutboxDispatcher');
+    });
+
+    test('row 6: the incident holds the report back even when the launch rule would not', () async {
+      await pausedBy(http(401));
+      ErrorReporter.instance.resetLaunchFingerprintsForTests();
+      failures.add(http(404));
+      timers.last.fire();
+      await settle();
+
+      expect(configurationReports().map((r) => r['message']), ['Outbox paused: HTTP 401 on /event']);
+    });
+  });
+
+  test('row 7: 422 drops only that entry with an HTTP summary', () async {
+    await store.append(entry('a'), maxEntries: 500);
+    await store.append(entry('b'), maxEntries: 500);
+    failures.add(http(422));
+    final d = dispatcher();
+    await d.start();
+    await settle();
+
+    expect(delivered, ['b']);
+    expect(store.snapshot(), isEmpty);
+    expect(d.pause, OutboxPause.none);
+    expect(sent.single['message'], 'Outbox dropped 1 entries: HTTP 422');
+    expect((sent.single['extra'] as Map)['reason'], 'HTTP 422');
   });
 }

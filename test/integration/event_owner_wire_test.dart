@@ -170,6 +170,9 @@ void main() {
     disk.holdNextOutboxWrite = null;
     disk.outboxWriteReached = null;
     eventStatus = 200;
+    // A new address wakes the queue: what a test left queued must not reach
+    // the server during the next one.
+    await GravitySDK.instance.clearQueue();
     GravitySDK.instance.setOptions(proxyUrl: live(), offlineQueue: const OfflineQueueSettings());
   });
 
@@ -263,19 +266,21 @@ void main() {
     expect(((await disk.outbox()).single['body'] as Map)['user'], isEmpty);
 
     // A visit owns the session; the drained entry parks behind it and takes
-    // the identity the server hands back.
-    GravitySDK.instance.setOptions(proxyUrl: live());
+    // the identity the server hands back. The new address wakes the queue at
+    // once, so the visit is held and the 503 armed before switching to it.
     holdVisit = Completer<void>();
-    final visit = GravitySDK.instance.trackViewNoShow(pageContext: ctx());
-    await settle();
     eventStatus = 503;
-    final flush = GravitySDK.instance.flushQueue();
+    GravitySDK.instance.setOptions(proxyUrl: live());
+    final visit = GravitySDK.instance.trackViewNoShow(pageContext: ctx());
     await settle();
     expect(events(), isEmpty, reason: 'it waits for the session');
     holdVisit!.complete();
     holdVisit = null;
     await visit;
-    await flush;
+    await waitFor(
+      () => events().isNotEmpty && !GravityRepo.instance.outbox.isDraining,
+      'the woken drain must send the entry',
+    );
 
     expect(uidOf(events().single), 'uid-visit', reason: 'an anonymous entry still gets the session identity');
     final afterFailure = await disk.outbox();

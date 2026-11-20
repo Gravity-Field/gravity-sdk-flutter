@@ -261,6 +261,11 @@ class ErrorReporter {
   @visibleForTesting
   void resetLaunchFingerprintsForTests() => _launchFingerprints.clear();
 
+  /// Forgets the reports counted against the per-minute limit, for tests
+  /// whose fake clock never leaves the minute earlier tests reported in.
+  @visibleForTesting
+  void resetRateLimitForTests() => _recentTimestamps.clear();
+
   static String? _nonEmpty(String? value) => value == null || value.isEmpty ? null : value;
 
   Future<bool> _resolveIdentityAndSend(
