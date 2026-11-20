@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gravity_sdk/src/data/error_reporting/error_helpers.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/error_reporting/report_policy.dart';
 import 'package:gravity_sdk/src/data/session/session_manager.dart';
@@ -259,5 +260,86 @@ void main() {
   test('a report without a cause is sent as before', () {
     report('Plain failure');
     expect(sent, hasLength(1));
+  });
+
+  group('one failure, one report', () {
+    test('an error reported by one layer is not reported again by another', () {
+      final error = dioStatus(500, path: 'https://api.gravityfield.ai/v2/visit');
+      ErrorReporter.instance.report(message: 'repo', level: 'warning', section: 'GravityRepo.visit', cause: error);
+      ErrorReporter.instance.report(message: 'facade', level: 'warning', section: 'GravitySDK.trackView', cause: error);
+      expect(sent, hasLength(1));
+      expect((sent.single['tags'] as Map)['section'], 'GravityRepo.visit');
+    });
+
+    test('the mark holds when the first report was cut by the per-launch limit', () {
+      final first = dioStatus(500, path: 'https://api.gravityfield.ai/v2/visit');
+      final second = dioStatus(500, path: 'https://api.gravityfield.ai/v2/visit');
+      ErrorReporter.instance.report(message: 'repo', level: 'warning', section: 'GravityRepo.visit', cause: first);
+      ErrorReporter.instance.report(message: 'repo', level: 'warning', section: 'GravityRepo.visit', cause: second);
+      ErrorReporter.instance.report(message: 'facade', level: 'warning', section: 'GravitySDK.trackView', cause: second);
+      expect(sent, hasLength(1), reason: 'the type is already known; the facade adds no second one');
+    });
+
+    test('a skipped network failure is not reported by a higher layer either', () {
+      final error = dio(DioExceptionType.connectionError);
+      ErrorReporter.instance.report(message: 'repo', level: 'error', section: 'GravityRepo.visit', cause: error);
+      ErrorReporter.instance.report(message: 'facade', level: 'error', section: 'GravitySDK.trackView', cause: error);
+      expect(sent, isEmpty);
+      expect(ErrorReporter.wasReported(error), isTrue);
+    });
+
+    test('an error marked by a layer that reported it its own way is not reported again', () {
+      final error = dioStatus(400, path: 'https://api.gravityfield.ai/v2/event');
+      ErrorReporter.markReported(error);
+      ErrorReporter.instance.report(message: 'facade', level: 'warning', section: 'GravitySDK.trackView', cause: error);
+      expect(sent, isEmpty);
+    });
+
+    test('another error of the same kind is still reported', () {
+      ErrorReporter.markReported(dioStatus(500, path: 'https://api.gravityfield.ai/v2/visit'));
+      ErrorReporter.instance.report(
+        message: 'repo',
+        level: 'warning',
+        section: 'GravityRepo.visit',
+        cause: dioStatus(500, path: 'https://api.gravityfield.ai/v2/visit'),
+      );
+      expect(sent, hasLength(1));
+    });
+
+    test('a cause that cannot carry a mark is reported every time it is passed', () {
+      expect(() => ErrorReporter.markReported('text'), returnsNormally);
+      expect(ErrorReporter.wasReported('text'), isFalse);
+      ErrorReporter.instance.report(message: 'a', level: 'error', section: 'A', cause: 'text');
+      ErrorReporter.instance.report(message: 'b', level: 'error', section: 'B', cause: 'text');
+      expect(sent, hasLength(2));
+    });
+
+    test('reports caused by an HTTP failure carry the request in extra, caller keys first', () {
+      ErrorReporter.instance.report(
+        message: 'repo',
+        level: 'warning',
+        section: 'GravityRepo.triggerEventUrls',
+        extra: {'url': 'https://pixel.example/p?uid=1'},
+        cause: dioStatus(500, path: 'https://api.gravityfield.ai/v2/visit?uid=2'),
+      );
+      expect(sent.single['extra'], {
+        'url': 'https://pixel.example/p',
+        'httpMethod': 'GET',
+        'httpStatus': 500,
+        'dioType': 'badResponse',
+      });
+    });
+  });
+
+  test('reportDioError uses the shared error level', () {
+    final failures = [
+      dioStatus(500, path: 'https://api.gravityfield.ai/v2/visit'),
+      dio(DioExceptionType.unknown, error: StateError('x')),
+    ];
+    for (final (i, e) in failures.indexed) {
+      ErrorReporter.instance.reportDioError(error: e, section: 'Api./v2/x$i');
+    }
+    expect([for (final p in sent) p['level']], [for (final e in failures) errorLevel(e)]);
+    expect([for (final p in sent) p['level']], ['warning', 'error']);
   });
 }

@@ -671,7 +671,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// An engine that does not own the queue asks for it instead: the owner,
   /// if alive, then looks at the disk for what this one wrote.
   void poke() {
-    if (_migrating || !_queueOpen) return;
+    // Before [start] the queue is not read and no api key is set: a drain
+    // now could send an entry with an empty key. [start] pokes itself.
+    if (!_started || _migrating || !_queueOpen) return;
     if (!_isOwner) {
       if (_acquiring != null) {
         _askAgain = true;
@@ -1048,10 +1050,16 @@ class OutboxDispatcher with WidgetsBindingObserver {
           // The next two are handled before classifying: neither is a
           // delivery failure, and the classifier would count them as local.
           // Not this queue's entry any more: no attempt, no pause, no drop.
-          if (error is OutboxNamespaceChanged) return;
+          // Nothing went on the wire, so [flush] must not take it for one.
+          if (error is OutboxNamespaceChanged) {
+            _sendAttempts--;
+            return;
+          }
           // It never went out (e.g. the disk refused the identity the event
-          // needs): wait like for the network, without an attempt or a report.
+          // needs): wait like for the network, without an attempt or a report,
+          // and [flush] must not take it for one either.
           if (error is OutboxNotSent) {
+            _sendAttempts--;
             _schedulePause(OutboxPause.network);
             return;
           }

@@ -114,6 +114,7 @@ void main() {
       );
       await store.append(entry('wrimp', modal: true), maxEntries: 10);
       await store.append(entry('purchase'), maxEntries: 10);
+      await dispatcher.start();
       await dispatcher.flush();
       expect(sent, ['purchase']);
       expect(store.snapshot().map((entry) => entry.id), ['wrimp']);
@@ -147,6 +148,7 @@ void main() {
       () => dispatcher.didChangeAppLifecycleState(AppLifecycleState.paused),
     );
     await store.append(entry('ordinary'), maxEntries: 10);
+    await dispatcher.start();
     await dispatcher.flush();
     await dispatcher.enqueue(entry('wrimp', modal: true));
     for (var i = 0; i < 30 && !sent.contains('wrimp'); i++) {

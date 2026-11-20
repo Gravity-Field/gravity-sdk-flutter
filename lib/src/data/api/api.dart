@@ -19,13 +19,34 @@ import 'content_ids_response.dart';
 class Api {
   final _dio = Dio();
 
-  /// Set to `true` in [RequestOptions.extra] of every `POST /event` and
-  /// of a deferred [triggerEventUrl]. [GravityInterceptor] sends no report
-  /// for such a request: each failure is not worth a report of its own, and
-  /// the outbox dispatcher reports what happens to the queue.
-  static const String queueReportsKey = 'gravity.queueReports';
+  /// Set to `true` in [RequestOptions.extra] of every request this class
+  /// makes: its caller reports the failure, so [GravityInterceptor] does
+  /// not. GravityRepo reports a failed `/visit`, `/choose`, online `/event`
+  /// (unless it went to the queue) and tracking URL with the context only it
+  /// has; the outbox dispatcher reports what happens to queued deliveries.
+  /// A request reported by both would reach Sentry twice for one failure.
+  static const String callerReportsKey = 'gravity.callerReports';
 
-  static final dio.Options _queueReports = dio.Options(extra: const {queueReportsKey: true});
+  static final dio.Options _callerReports = dio.Options(extra: const {callerReportsKey: true});
+
+  /// The JSON object of a 2xx answer. Dio decodes the body only when the
+  /// answer says it is JSON; without that Content-Type it hands over the
+  /// text, which is decoded here. Anything that is not a JSON object is a
+  /// [FormatException] that does not quote the body: the decoder's own one
+  /// does, and the body may carry personal data into an error report. Each
+  /// one is a new object, so marking one as reported marks no other.
+  static Map<String, dynamic> _jsonObject(Object? data) {
+    Object? decoded = data;
+    if (data is String) {
+      try {
+        decoded = jsonDecode(data);
+      } on FormatException {
+        throw FormatException('Response body of ${data.length} characters is not JSON');
+      }
+    }
+    if (decoded is Map<String, dynamic>) return decoded;
+    throw FormatException('Expected a JSON object, got ${decoded.runtimeType}');
+  }
 
   String get baseUrl => GravitySDK.instance.proxyUrl ?? 'https://evs-01.gravityfield.ai/v2';
 
@@ -58,6 +79,11 @@ class Api {
   ///
   /// With [retryServerErrors] false only network failures are repeated: a
   /// 408, 429 or 5xx goes to the caller after the first attempt.
+  ///
+  /// The caller reports only the error it receives. When a 408, 429 or 5xx
+  /// was repeated and the call then succeeded, or ended in a network failure
+  /// (which is never reported), that server error would reach nobody: it is
+  /// reported here, once, as a warning ([_reportRepeatedServerError]).
   Future<T> _withRetry<T>(
     Future<T> Function() send, {
     bool signalSuccess = true,
@@ -68,26 +94,48 @@ class Api {
   }) async {
     final deadline = Clock.now().add(budget ?? GravitySDK.instance.staleContentTimeout);
     var attempt = 0;
+    // The first 408, 429 or 5xx that was repeated, until it is reported.
+    Object? serverError;
+    StackTrace? serverTrace;
     while (true) {
       final T result;
       try {
         result = await send();
-      } catch (error) {
-        if (!retry) rethrow;
-        if (stopRetry != null && stopRetry()) rethrow;
+      } catch (error, stackTrace) {
         final retryClass = classifyError(error);
-        if (retryClass == RetryClass.permanent) rethrow;
-        if (retryClass == RetryClass.server && !retryServerErrors) rethrow;
-        if (attempt >= retryDelays.length) rethrow;
+        bool giveUp() {
+          if (!retry || (stopRetry != null && stopRetry())) return true;
+          if (retryClass == RetryClass.permanent) return true;
+          if (retryClass == RetryClass.server && !retryServerErrors) return true;
+          if (attempt >= retryDelays.length) return true;
+          return Clock.now().add(retryDelays[attempt]).isAfter(deadline);
+        }
+
+        if (giveUp()) {
+          // A last error of its own kind is the caller's to report.
+          if (retryClass == RetryClass.transient && serverError != null) {
+            _reportRepeatedServerError(serverError, serverTrace);
+          }
+          rethrow;
+        }
+        if (retryClass == RetryClass.server && serverError == null) {
+          serverError = error;
+          serverTrace = stackTrace;
+        }
         final delay = retryDelays[attempt];
-        if (Clock.now().add(delay).isAfter(deadline)) rethrow;
         attempt++;
         await sleep(delay);
         // The pause is a suspension point of its own: what makes the repeat
         // pointless may happen inside it.
-        if (stopRetry != null && stopRetry()) rethrow;
+        if (stopRetry != null && stopRetry()) {
+          if (retryClass == RetryClass.transient && serverError != null) {
+            _reportRepeatedServerError(serverError, serverTrace);
+          }
+          rethrow;
+        }
         continue;
       }
+      if (serverError != null) _reportRepeatedServerError(serverError, serverTrace);
       // Outside the retry try/catch on purpose: a listener that throws must
       // never turn a delivered request into a failure, nor make it re-send.
       if (signalSuccess) {
@@ -96,6 +144,23 @@ class Api {
         } catch (_) {}
       }
       return result;
+    }
+  }
+
+  /// A server error the call got past (see [_withRetry]): a warning under
+  /// the interceptor's section for the path, limited by the per-launch
+  /// fingerprint and marked as reported like any other cause.
+  static void _reportRepeatedServerError(Object error, StackTrace? stackTrace) {
+    try {
+      if (error is DioException) {
+        ErrorReporter.instance.reportDioError(
+          error: error,
+          section: GravityInterceptor.sectionFor(error.requestOptions),
+          stackTrace: stackTrace,
+        );
+      }
+    } catch (_) {
+      // Diagnostics must never change what the request answers.
     }
   }
 
@@ -139,9 +204,9 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data),
+      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
     );
-    return ContentResponse.fromJson(response.data);
+    return ContentResponse.fromJson(_jsonObject(response.data));
   }
 
   Future<ContentResponse> chooseBySelector({
@@ -171,9 +236,9 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data),
+      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
     );
-    return ContentResponse.fromJson(response.data);
+    return ContentResponse.fromJson(_jsonObject(response.data));
   }
 
   Future<ContentResponse> chooseByGroup({
@@ -202,9 +267,9 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data),
+      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
     );
-    return ContentResponse.fromJson(response.data);
+    return ContentResponse.fromJson(_jsonObject(response.data));
   }
 
   Future<ContentResponse> chooseBatch({
@@ -225,9 +290,9 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data),
+      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
     );
-    return ContentResponse.fromJson(response.data);
+    return ContentResponse.fromJson(_jsonObject(response.data));
   }
 
   Future<CampaignIdsResponse> visit(User? user, PageContext context, Options options) async {
@@ -243,9 +308,9 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/visit', data: data),
+      () => _dio.post('$baseUrl/visit', data: data, options: _callerReports),
     );
-    return CampaignIdsResponse.fromJson(response.data);
+    return CampaignIdsResponse.fromJson(_jsonObject(response.data));
   }
 
   /// Builds the `/event` body exactly as it goes over the wire, as plain JSON.
@@ -289,17 +354,29 @@ class Api {
   /// failure is retried in place; a 408, 429 or 5xx goes back to the caller
   /// at once, which leaves the event to the outbox and its server pause.
   /// [apiKey], when given, is sent instead of the current one.
-  Future<CampaignIdsResponse> postEventBody(
+  ///
+  /// Any 2xx is a delivery: the body is read here, not by Dio (see
+  /// [postDeferredEvent]). Returns null when the body is empty or cannot be
+  /// read; the latter sends one warning per launch.
+  Future<CampaignIdsResponse?> postEventBody(
     Map<String, dynamic> body, {
     bool Function()? stopRetry,
     String? apiKey,
   }) async {
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/event', data: body, options: _eventOptions(apiKey)),
+      () => _dio.post<String>(
+        '$baseUrl/event',
+        data: body,
+        options: _eventOptions(apiKey).copyWith(responseType: ResponseType.plain),
+      ),
       retryServerErrors: false,
       stopRetry: stopRetry,
     );
-    return CampaignIdsResponse.fromJson(response.data);
+    return _readEventAnswer(
+      response,
+      message: 'Online /event response unreadable',
+      section: 'Api.event',
+    );
   }
 
   /// Sends a queued `/event` body for the outbox: no retry at all (the outbox
@@ -321,16 +398,31 @@ class Api {
       signalSuccess: false,
       retry: false,
     );
+    return _readEventAnswer(
+      response,
+      message: 'Deferred /event response unreadable',
+      section: 'OutboxDispatcher.response',
+    )?.user;
+  }
+
+  /// The answer of a delivered `/event`, or null when there is nothing to
+  /// read (an empty body) or it cannot be read, which sends one warning per
+  /// launch ([message] carries no detail, so the type is constant).
+  static CampaignIdsResponse? _readEventAnswer(
+    Response<String> response, {
+    required String message,
+    required String section,
+  }) {
     final text = response.data;
     // Nothing to read is not an unreadable answer.
     if (text == null || text.trim().isEmpty) return null;
     try {
-      return CampaignIdsResponse.fromJson(jsonDecode(text) as Map<String, dynamic>).user;
+      return CampaignIdsResponse.fromJson(_jsonObject(text));
     } catch (error, stackTrace) {
       ErrorReporter.instance.report(
-        message: 'Deferred /event response unreadable',
+        message: message,
         level: 'warning',
-        section: 'OutboxDispatcher.response',
+        section: section,
         stacktrace: stackTrace.toString(),
         tags: const {'category': 'delivery'},
         extra: {'status': response.statusCode, 'error': error.runtimeType.toString()},
@@ -340,8 +432,8 @@ class Api {
   }
 
   static dio.Options _eventOptions(String? apiKey) => apiKey == null
-      ? _queueReports
-      : _queueReports.copyWith(headers: {'Authorization': 'Bearer $apiKey'});
+      ? _callerReports
+      : _callerReports.copyWith(headers: {'Authorization': 'Bearer $apiKey'});
 
   Future<void> triggerEventUrl(
     String url, {
@@ -353,7 +445,9 @@ class Api {
         url,
         options: dio.Options(
           headers: apiKey == null ? null : {'Authorization': 'Bearer $apiKey'},
-          extra: deferred ? const {queueReportsKey: true} : null,
+          // Online, GravityRepo.triggerEventUrls reports the failure; deferred,
+          // the outbox dispatcher does.
+          extra: const {callerReportsKey: true},
         ),
       ),
       signalSuccess: false,
@@ -388,9 +482,9 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data),
+      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
     );
-    final json = response.data as Map<String, dynamic>;
+    final json = _jsonObject(response.data);
     return (ContentResponse.fromJson(json), json);
   }
 
@@ -420,9 +514,9 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data),
+      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
     );
-    final json = response.data as Map<String, dynamic>;
+    final json = _jsonObject(response.data);
     return (ContentResponse.fromJson(json), json);
   }
 }

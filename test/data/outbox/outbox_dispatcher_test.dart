@@ -472,6 +472,88 @@ void main() {
     expect(timers.where((t) => t.isActive), isEmpty, reason: 'no backoff pause survives the flush');
   });
 
+  test('poke before start sends nothing: the namespace and key are not known yet', () async {
+    await store.load();
+    await store.append(entry('early'), maxEntries: 10);
+    final d = dispatcher();
+    d.poke();
+    d.onRequestSucceeded();
+    await pumpEventQueue();
+    expect(sent, isEmpty);
+    await d.start();
+    await d.flush();
+    expect(sent, ['early']);
+  });
+
+  test('a send stopped by a namespace change is not an attempt that satisfies flush', () async {
+    final onTheWire = Completer<void>();
+    final release = Completer<void>();
+    final calls = <String>[];
+    var changed = true;
+    final d = OutboxDispatcher(
+      store: store,
+      sender: (e) async {
+        calls.add(e.id);
+        if (e.id == 'a') {
+          onTheWire.complete();
+          await release.future;
+        } else if (changed) {
+          // The key flipped away and back while 'b' waited: it went nowhere.
+          changed = false;
+          throw const OutboxNamespaceChanged();
+        }
+        sent.add(e.id);
+      },
+      settings: () => settings,
+    );
+
+    await d.start();
+    await d.enqueue(entry('a'));
+    await onTheWire.future;
+    await d.enqueue(entry('b'));
+
+    final flushing = d.flush();
+    release.complete();
+    await flushing;
+
+    expect(calls, ['a', 'b', 'b'], reason: 'flush makes the attempt the stopped send never was');
+    expect(sent, ['a', 'b']);
+  });
+
+  test('a send that never went out (OutboxNotSent) is not an attempt that satisfies flush', () async {
+    final onTheWire = Completer<void>();
+    final release = Completer<void>();
+    final calls = <String>[];
+    var notSent = true;
+    final d = OutboxDispatcher(
+      store: store,
+      sender: (e) async {
+        calls.add(e.id);
+        if (e.id == 'a') {
+          onTheWire.complete();
+          await release.future;
+        } else if (notSent) {
+          notSent = false;
+          throw OutboxNotSent(StateError('identity unavailable'));
+        }
+        sent.add(e.id);
+      },
+      settings: () => settings,
+    );
+
+    await d.start();
+    await d.enqueue(entry('a'));
+    await onTheWire.future;
+    await d.enqueue(entry('b'));
+
+    final flushing = d.flush();
+    release.complete();
+    await flushing;
+
+    expect(calls, ['a', 'b', 'b'], reason: 'flush makes the attempt the unsent entry never was');
+    expect(sent, ['a', 'b']);
+  });
+
   group('recovery', () {
     /// Lets a drain started by a signal run to its end without flush(), which
     /// would pierce backoff pauses and hide what the signal alone did.

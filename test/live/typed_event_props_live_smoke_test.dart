@@ -97,6 +97,6 @@ void main() {
     );
     final response = await api.postEventBody(body);
     // ignore: avoid_print
-    print('server accepted ${events.length} events; campaigns triggered: ${response.campaigns.length}');
+    print('server accepted ${events.length} events; campaigns triggered: ${response?.campaigns.length ?? 0}');
   });
 }

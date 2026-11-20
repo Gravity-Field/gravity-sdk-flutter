@@ -9,6 +9,7 @@ import 'package:gravity_sdk/src/data/api/api.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
+import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
@@ -39,6 +40,15 @@ void main() {
   final paths = <String>[];
   var eventStatus = 200;
   var visitStatus = 200;
+  // /choose answers 404 (campaign miss) unless set.
+  int? chooseStatus;
+  // /visit names one campaign, so the content path runs.
+  var visitCampaigns = false;
+  // A 2xx answer with this body and no JSON Content-Type, per endpoint.
+  final plainBodies = <String, String>{};
+  // Answers of the next /visit attempts, in order: a status, or 0 for a
+  // connection dropped without an answer.
+  final visitScript = <int>[];
   final originalRetryDelays = Api.retryDelays;
   final originalChooseBatchDelay = GravityRepo.chooseBatchDelay;
   final originalTimerFactory = OutboxDispatcher.timerFactory;
@@ -75,6 +85,40 @@ void main() {
     server.listen((request) async {
       await request.drain<void>();
       paths.add(request.uri.path);
+      if (request.uri.path.startsWith('/pixel')) {
+        request.response.statusCode = 500;
+        await request.response.close();
+        return;
+      }
+      if (request.uri.path.endsWith('/visit') && visitScript.isNotEmpty) {
+        final step = visitScript.removeAt(0);
+        if (step == 0) {
+          final socket = await request.response.detachSocket(writeHeaders: false);
+          socket.destroy();
+          return;
+        }
+        if (step != 200) {
+          request.response.statusCode = step;
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(jsonEncode({'error': 'server failure'}));
+          await request.response.close();
+          return;
+        }
+      }
+      final plain = plainBodies[request.uri.path];
+      if (plain != null) {
+        request.response.headers.contentType = ContentType.text;
+        request.response.write(plain);
+        await request.response.close();
+        return;
+      }
+      if (request.uri.path.endsWith('/choose') && chooseStatus != null) {
+        request.response.statusCode = chooseStatus!;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({'error': 'server failure'}));
+        await request.response.close();
+        return;
+      }
       final miss = request.uri.path.endsWith('/choose');
       final failedEvent = request.uri.path.endsWith('/event') && eventStatus != 200;
       final failedVisit = request.uri.path.endsWith('/visit') && visitStatus != 200;
@@ -87,7 +131,10 @@ void main() {
               ? {'error': miss ? 'campaign not found' : 'server failure'}
               : {
                   'user': {'uid': 'rules-uid', 'ses': 'rules-session'},
-                  'campaigns': [],
+                  'campaigns': [
+                    if (visitCampaigns && request.uri.path.endsWith('/visit'))
+                      {'campaignId': 'c', 'trigger': '', 'priority': 1, 'delayTime': 0},
+                  ],
                 },
         ),
       );
@@ -103,6 +150,10 @@ void main() {
     paths.clear();
     eventStatus = 200;
     visitStatus = 200;
+    chooseStatus = null;
+    visitCampaigns = false;
+    plainBodies.clear();
+    visitScript.clear();
     ErrorReporter.instance.resetLaunchFingerprintsForTests();
     ErrorReporter.observer = (section, payload) {
       observed.add('$section: ${payload['message']}');
@@ -223,13 +274,15 @@ void main() {
     await sdk.triggerEventNoShow(events: [CustomEvent(type: 'f', name: 'f')], pageContext: ctx());
     expect(paths.where((p) => p == '/event'), hasLength(1));
     expect(await sdk.pendingDeliveries, 0);
-    expect(observed.where((r) => r.startsWith('Api.')), isEmpty);
+    // Neither the interceptor nor the facade (GravitySDK.triggerEventNoShow)
+    // reports the failure GravityRepo.event already reported.
+    expect(observed, hasLength(1), reason: '$observed');
     final fromRepo = reports.where((r) => (r['tags'] as Map)['section'] == 'GravityRepo.event').toList();
     expect(fromRepo, hasLength(1), reason: '$observed');
     expect((fromRepo.single['tags'] as Map)['outcome'], 'failed');
   });
 
-  test('the queue flag leaves other requests alone: a 500 on /visit is reported once by the interceptor', () async {
+  test('one failure, one report: a 500 on /visit is reported once, by GravityRepo.visit', () async {
     visitStatus = 500;
     sdk.setOptions(
       proxyUrl: 'http://127.0.0.1:${server.port}',
@@ -237,9 +290,172 @@ void main() {
     );
     await sdk.trackViewNoShow(pageContext: ctx());
     expect(paths.where((p) => p == '/visit'), hasLength(1));
-    final fromApi = observed.where((r) => r.startsWith('Api.')).toList();
-    expect(fromApi, hasLength(1), reason: '$observed');
-    expect(fromApi.single, contains('POST'));
-    expect(fromApi.single, endsWith('/visit -> 500'));
+    expect(observed, hasLength(1), reason: '$observed');
+    expect(observed.single, startsWith('GravityRepo.visit: '));
+    expect(observed.single, contains('POST'));
+    expect(observed.single, endsWith('/visit -> 500'));
+    // What the interceptor used to add is part of the one report.
+    expect(reports.single['extra'], containsPair('httpStatus', 500));
+    expect(reports.single['extra'], containsPair('httpMethod', 'POST'));
+  });
+
+  test('one failure, one report: a 500 on /choose from getContentByCampaignId', () async {
+    chooseStatus = 500;
+    sdk.setOptions(
+      proxyUrl: 'http://127.0.0.1:${server.port}',
+      offlineQueue: const OfflineQueueSettings(enabled: false),
+    );
+    await expectLater(
+      sdk.getContentByCampaignId(campaignId: 'c', pageContext: ctx()),
+      throwsA(isA<DioException>()),
+    );
+    expect(paths.where((p) => p == '/choose'), hasLength(1));
+    expect(observed, hasLength(1), reason: '$observed');
+    expect(observed.single, startsWith('GravityRepo._executeChooseBatch: '));
+  });
+
+  test('one failure, one report: a 500 on /choose inside trackViewNoShow', () async {
+    visitCampaigns = true;
+    chooseStatus = 500;
+    sdk.setOptions(
+      proxyUrl: 'http://127.0.0.1:${server.port}',
+      offlineQueue: const OfflineQueueSettings(enabled: false),
+    );
+    expect(await sdk.trackViewNoShow(pageContext: ctx()), isNull);
+    expect(paths.where((p) => p == '/choose'), hasLength(1));
+    // Not again as GravitySDK._resolveHighestPriorityNoShow, nor as Api.
+    expect(observed, hasLength(1), reason: '$observed');
+    expect(observed.single, startsWith('GravityRepo.getContentByCampaignIdWithDetails: '));
+  });
+
+  test('one failure, one report: a tracking url answering 500', () async {
+    sdk.setOptions(proxyUrl: 'http://127.0.0.1:${server.port}');
+    await sdk.triggerTrackingUrl('http://127.0.0.1:${server.port}/pixel?uid=x');
+    expect(paths.where((p) => p == '/pixel'), hasLength(1));
+    expect(observed, hasLength(1), reason: '$observed');
+    expect(observed.single, startsWith('GravityRepo.triggerEventUrls: '));
+  });
+
+  group('a server error followed by a short retry', () {
+    final originalSleep = Api.sleep;
+    setUp(() {
+      Api.retryDelays = const [Duration(seconds: 1)];
+      Api.sleep = (_) async {};
+      sdk.setOptions(
+        proxyUrl: 'http://127.0.0.1:${server.port}',
+        offlineQueue: const OfflineQueueSettings(enabled: false),
+      );
+    });
+    tearDown(() {
+      Api.retryDelays = const [];
+      Api.sleep = originalSleep;
+    });
+
+    test('503, then a network failure: one warning about the 503', () async {
+      visitScript.addAll([503, 0]);
+      expect(await sdk.trackViewNoShow(pageContext: ctx()), isNull);
+      expect(paths.where((p) => p == '/visit'), hasLength(2));
+      expect(reports, hasLength(1), reason: '$observed');
+      expect(reports.single['level'], 'warning');
+      expect(reports.single['message'], endsWith('/visit -> 503'));
+      expect((reports.single['tags'] as Map)['section'], 'Api./visit');
+    });
+
+    test('503, then 200: one warning about the 503 and a successful call', () async {
+      visitScript.addAll([503, 200]);
+      await sdk.trackViewNoShow(pageContext: ctx());
+      expect(paths.where((p) => p == '/visit'), hasLength(2));
+      expect(await sdk.getUserId(), 'rules-uid');
+      expect(SessionManager.instance.sessionId, 'rules-session', reason: 'the retried call succeeded');
+      expect(reports, hasLength(1), reason: '$observed');
+      expect(reports.single['level'], 'warning');
+      expect(reports.single['message'], endsWith('/visit -> 503'));
+    });
+
+    test('503, then 503: one report, from the repository', () async {
+      visitScript.addAll([503, 503]);
+      await sdk.trackViewNoShow(pageContext: ctx());
+      expect(paths.where((p) => p == '/visit'), hasLength(2));
+      expect(reports, hasLength(1), reason: '$observed');
+      expect((reports.single['tags'] as Map)['section'], 'GravityRepo.visit');
+    });
+  });
+
+  group('2xx without a JSON Content-Type', () {
+    setUp(() {
+      sdk.setOptions(
+        proxyUrl: 'http://127.0.0.1:${server.port}',
+        offlineQueue: const OfflineQueueSettings(enabled: false),
+      );
+    });
+
+    final answer = jsonEncode({
+      'user': {'uid': 'plain-uid', 'ses': 'plain-session'},
+      'campaigns': [],
+    });
+
+    test('a readable /visit answer is used', () async {
+      plainBodies['/visit'] = answer;
+      expect(await sdk.trackViewNoShow(pageContext: ctx()), isNull);
+      expect(observed, isEmpty);
+      expect(await sdk.getUserId(), 'plain-uid');
+    });
+
+    test('a readable online /event answer is used', () async {
+      plainBodies['/event'] = answer;
+      await sdk.triggerEventNoShow(events: [CustomEvent(type: 'p', name: 'p')], pageContext: ctx());
+      expect(observed, isEmpty);
+      expect(await sdk.getUserId(), 'plain-uid');
+    });
+
+    test('an unreadable /visit answer is one parsing error per launch', () async {
+      plainBodies['/visit'] = 'not json {"uid":"private-body-uid"}';
+      expect(await sdk.trackViewNoShow(pageContext: ctx()), isNull);
+      expect(await sdk.trackViewNoShow(pageContext: ctx()), isNull);
+      expect(paths.where((p) => p == '/visit'), hasLength(2));
+      expect(reports, hasLength(1), reason: '$observed');
+      // A JSON decoder error quotes the source it choked on.
+      expect(jsonEncode(reports), isNot(contains('private-body-uid')));
+      expect((reports.single['tags'] as Map)['section'], 'GravityRepo.visit');
+      expect(reports.single['level'], 'error');
+      expect((reports.single['tags'] as Map)['category'], 'parsing');
+    });
+
+    test('an unreadable /choose answer is one parsing error', () async {
+      plainBodies['/choose'] = '[1, 2]';
+      await expectLater(
+        sdk.getContentByCampaignId(campaignId: 'c', pageContext: ctx()),
+        throwsA(isA<FormatException>()),
+      );
+      expect(reports, hasLength(1), reason: '$observed');
+      expect((reports.single['tags'] as Map)['section'], 'GravityRepo._executeChooseBatch');
+      expect((reports.single['tags'] as Map)['category'], 'parsing');
+    });
+
+    for (final queue in [true, false]) {
+      test('an unreadable online /event answer is a delivery and one warning (queue ${queue ? 'on' : 'off'})', () async {
+        sdk.setOptions(offlineQueue: OfflineQueueSettings(enabled: queue));
+        plainBodies['/event'] = '<html>ok</html>';
+        await expectLater(
+          sdk.triggerEventNoShow(events: [CustomEvent(type: 'u', name: 'u')], pageContext: ctx()),
+          completion(isNull),
+        );
+        await sdk.triggerEventNoShow(events: [CustomEvent(type: 'u', name: 'u')], pageContext: ctx());
+        expect(paths.where((p) => p == '/event'), hasLength(2), reason: 'delivered, not retried');
+        expect(await sdk.pendingDeliveries, 0, reason: 'nothing waits in the queue');
+        expect(reports, hasLength(1), reason: '$observed');
+        expect(reports.single['level'], 'warning');
+        expect((reports.single['tags'] as Map)['section'], 'Api.event');
+        // The user stays as it was.
+        expect(await sdk.getUserId(), 'rules-uid');
+      });
+    }
+
+    test('an empty online /event answer is a quiet delivery', () async {
+      plainBodies['/event'] = '';
+      await sdk.triggerEventNoShow(events: [CustomEvent(type: 'e', name: 'e')], pageContext: ctx());
+      expect(paths.where((p) => p == '/event'), hasLength(1));
+      expect(observed, isEmpty);
+    });
   });
 }

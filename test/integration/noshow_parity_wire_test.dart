@@ -347,21 +347,18 @@ void main() {
           await SessionManager.instance.restoreUserId('report-device');
           firstContent = 'error';
           sdk.setOptions(staleContentTimeout: const Duration(minutes: 5));
-          var resolverReported = false;
+          final sections = <String>[];
           // A failure may consume the remaining time while it is reported.
+          // It is reported once, by the repository; the resolver that catches
+          // it next does not report it again.
           ErrorReporter.observer = (section, _) {
+            sections.add(section);
             if (section == 'GravityRepo.getContentByCampaignIdWithDetails') {
-              // Let the resolver's duplicate report through without expiring
-              // the operation yet.
-              now = now.add(const Duration(minutes: 2));
-            }
-            if (section == 'GravitySDK._resolveHighestPriorityNoShow') {
-              resolverReported = true;
               now = now.add(const Duration(minutes: 6));
             }
           };
           expect(await call.value(), isNull);
-          expect(resolverReported, isTrue);
+          expect(sections, ['GravityRepo.getContentByCampaignIdWithDetails']);
           expect(chosen, ['high']);
         },
       );

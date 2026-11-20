@@ -39,6 +39,7 @@ void main() {
       addTearDown(
         () => dispatcher.didChangeAppLifecycleState(AppLifecycleState.paused),
       );
+      await dispatcher.start();
       gate.visible(reservation);
       const url = 'https://example.test/engagement?type=WRIMP&user=original';
       await dispatcher.enqueue(

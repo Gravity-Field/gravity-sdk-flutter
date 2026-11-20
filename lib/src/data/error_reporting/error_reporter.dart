@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'diagnostic_url_sanitizer.dart';
+import 'error_helpers.dart';
 import 'report_policy.dart';
 
 import 'package:dio/dio.dart';
@@ -112,6 +113,36 @@ class ErrorReporter {
     return attempt;
   }
 
+  /// Errors already handed to [report] as a `cause`, or marked by a layer
+  /// that reported them its own way ([markReported]).
+  static final Expando<bool> _reported = Expando<bool>('gravity.reported');
+
+  /// Records that [error] has been reported, so no other layer reports the
+  /// same failure again (one failure, one report). [report] does this for
+  /// every `cause` it is given; a layer that reports a failure without
+  /// passing it as the cause (an outbox drop summary) calls this before it
+  /// rethrows. The mark sits on the error object, so it travels with a
+  /// rethrow but never covers another failure of the same kind. A value
+  /// that cannot carry a mark (a string, a number, a record) is ignored.
+  /// Never throw a `const` error that is reported with a cause: every throw
+  /// of it would be the same, already marked object.
+  static void markReported(Object error) {
+    try {
+      _reported[error] = true;
+    } catch (_) {}
+  }
+
+  /// Whether [error] has already been reported by some layer; see
+  /// [markReported].
+  static bool wasReported(Object? error) {
+    if (error == null) return false;
+    try {
+      return _reported[error] ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Sends at most one report per type ([fingerprintFor]) per launch: a type
   /// already admitted in this process is dropped before the rate limit. Admits
   /// at most ten attempts per minute and at most ten deliveries in flight.
@@ -125,6 +156,11 @@ class ErrorReporter {
   /// [cause] is the error being reported, if any. [reportVerdictFor] decides
   /// what happens to it: network failures, HTTP 499 and 404 on `/choose` are
   /// not reported, and a TLS failure becomes one constant warning per launch.
+  /// A [cause] that was already reported, by this layer or another one, is
+  /// not reported again ([wasReported]); otherwise it is marked as reported
+  /// here, whether or not the policy and the limits let the report through.
+  /// A [cause] that is an HTTP failure adds the request (url, method, status,
+  /// dio type) to `extra`, under the keys the caller passed.
   void report({
     required String message,
     required String level,
@@ -134,9 +170,16 @@ class ErrorReporter {
     Map<String, String>? tags,
     Object? cause,
   }) {
+    // One failure, one report: the lowest layer that knows the context
+    // reports it, and every layer above it that catches it again stays quiet.
+    if (cause != null) {
+      if (wasReported(cause)) return;
+      markReported(cause);
+    }
     // No transport or test sink can consume this report. Avoid platform work
     // and timeout timers in a widget zone that is about to be disposed.
     if (disableNetworkForTests && sendOverride == null && observer == null) return;
+    final details = cause is DioException ? {..._requestExtra(cause), ...?extra} : extra;
     switch (_verdictFor(cause)) {
       case ReportVerdict.send:
         break;
@@ -182,7 +225,7 @@ class ErrorReporter {
         'sdkType': 'flutter',
         'platform': Platform.operatingSystem,
         'extra': <String, dynamic>{
-          for (final entry in (extra ?? const <String, dynamic>{}).entries) entry.key: _sanitizeValue(entry.value),
+          for (final entry in (details ?? const <String, dynamic>{}).entries) entry.key: _sanitizeValue(entry.value),
         },
         // `sec` above is the app section of the wire contract; the part of
         // the SDK that reported goes here.
@@ -336,29 +379,39 @@ class ErrorReporter {
 
   /// Reports a failed HTTP request. The message is built from the request
   /// alone: the error text and the response body may quote what the server
-  /// answered, which can be anything, personal data included.
+  /// answered, which can be anything, personal data included. The request
+  /// goes to `extra` through [report].
   void reportDioError({
     required DioException error,
     required String section,
     StackTrace? stackTrace,
   }) {
-    final request = error.requestOptions;
-    final url = _sanitizeUrls(request.uri.toString());
-    final status = error.response?.statusCode;
     report(
       message: messageForError(error),
-      level: error.type == DioExceptionType.badResponse ? 'warning' : 'error',
+      level: errorLevel(error),
       section: section,
       stacktrace: stackTrace?.toString(),
-      extra: {
-        'url': url,
-        'httpMethod': request.method,
-        'httpStatus': status,
-        'dioType': error.type.name,
-      },
-      tags: {'category': 'network'},
+      tags: {'category': categorizeError(error)},
       cause: error,
     );
+  }
+
+  /// What a report caused by [error] says about its request.
+  static Map<String, dynamic> _requestExtra(DioException error) => {
+    'url': _requestUrl(error.requestOptions),
+    'httpMethod': error.requestOptions.method,
+    'httpStatus': error.response?.statusCode,
+    'dioType': error.type.name,
+  };
+
+  /// The sanitized URL of [request]. Reading [RequestOptions.uri] parses the
+  /// URL and throws when it is malformed; a report must survive that.
+  static String _requestUrl(RequestOptions request) {
+    try {
+      return _sanitizeUrls(request.uri.toString());
+    } catch (_) {
+      return '<invalid url>';
+    }
   }
 
   /// HTTP exception messages may quote a response body. Describe only the
@@ -366,8 +419,7 @@ class ErrorReporter {
   static String messageForError(Object error) {
     if (error is DioException) {
       final request = error.requestOptions;
-      final url = _sanitizeUrls(request.uri.toString());
-      return 'DioException [${error.type.name}] ${request.method} $url -> ${error.response?.statusCode ?? 'no response'}';
+      return 'DioException [${error.type.name}] ${request.method} ${_requestUrl(request)} -> ${error.response?.statusCode ?? 'no response'}';
     }
     return error.toString();
   }

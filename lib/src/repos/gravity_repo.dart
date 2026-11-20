@@ -465,6 +465,14 @@ class GravityRepo {
         stopRetry: () => outbox.epoch != epoch,
       );
 
+      if (response == null) {
+        // Delivered, but the answer names no user and no campaign (empty, or
+        // unreadable and reported by the Api once per launch): the current
+        // user stays, and the session is neither set up nor failed by it.
+        _releaseSessionOwnership(ownership);
+        if (reserved != null) await outbox.complete(reserved.id);
+        return const CampaignIdsResponse(user: User());
+      }
       await _finalizeSession(
         customUser,
         response.user,
@@ -510,7 +518,12 @@ class GravityRepo {
       // A queued event is not reported: the outbox dispatcher reports what
       // happens to the queue, not each event that went into it.
       if (queued) return const CampaignIdsResponse(user: User());
-      if (reported) rethrow;
+      if (reported) {
+        // The drop summary was this failure's report: the facade that
+        // catches it next must not send another one.
+        ErrorReporter.markReported(error);
+        rethrow;
+      }
       ErrorReporter.instance.report(
         message: ErrorReporter.messageForError(error),
         level: errorLevel(error),

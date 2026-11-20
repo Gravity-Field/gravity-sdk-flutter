@@ -143,8 +143,10 @@ void main() {
       expect(encoded, isNot(contains('pixel-query-uid')), reason: '${report['tags']}');
       expect(encoded, isNot(contains('pixel-body-uid')), reason: '${report['tags']}');
     }
-    final fromInterceptor = reports.firstWhere((r) => r['extra']['httpStatus'] == 500);
-    expect((fromInterceptor['tags'] as Map)['section'], 'Api.$pixel');
-    expect(fromInterceptor['extra']['url'], pixel);
+    // One report, from the repository, with the request it failed on.
+    final report = reports.single;
+    expect((report['tags'] as Map)['section'], 'GravityRepo.triggerEventUrls');
+    expect(report['extra']['httpStatus'], 500);
+    expect(report['extra']['url'], pixel);
   });
 }

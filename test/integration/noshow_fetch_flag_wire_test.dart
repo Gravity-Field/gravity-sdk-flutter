@@ -252,8 +252,9 @@ void main() {
             if (candidate == 'error') {
               // Repository diagnostics can await identity resolution.
               await repoReported.future.timeout(const Duration(seconds: 5));
+              // One failure, one report: neither the interceptor nor the
+              // resolver reports it again.
               expect(reportedSections, {
-                'Api.http://127.0.0.1:${server.port}/choose',
                 'GravityRepo.getContentByCampaignIdWithDetails',
               });
             }
