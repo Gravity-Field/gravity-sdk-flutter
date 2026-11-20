@@ -18,6 +18,7 @@ import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../support/outbox_disk.dart';
+import '../../support/inert_timer.dart';
 
 class _FakeTimer implements Timer {
   _FakeTimer(this.delay, this.callback);
@@ -150,6 +151,7 @@ void main() {
       timers.add(t);
       return t;
     };
+    OutboxDispatcher.paceTimerFactory = immediatePaceTimer;
     OutboxDispatcher.jitter = () => 0.5;
     OutboxDispatcher.lifecycleObserverEnabled = false;
   });
@@ -157,6 +159,7 @@ void main() {
   tearDown(() {
     Clock.now = originalNow;
     OutboxDispatcher.timerFactory = originalTimerFactory;
+    OutboxDispatcher.paceTimerFactory = null;
     OutboxDispatcher.jitter = originalJitter;
     OutboxDispatcher.lifecycleObserverEnabled = originalLifecycleObserverEnabled;
     ErrorReporter.disableNetworkForTests = originalDisableNetwork;

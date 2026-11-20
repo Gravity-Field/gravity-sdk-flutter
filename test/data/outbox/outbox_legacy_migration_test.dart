@@ -16,6 +16,7 @@ import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../support/outbox_disk.dart';
+import '../../support/inert_timer.dart';
 
 /// Loses the entry write with the given ordinal, the way a process killed in
 /// the middle of the migration would leave it, and refuses the next
@@ -149,6 +150,7 @@ void main() {
     ErrorReporter.sendOverride = sent.add;
     Clock.now = () => t0;
     OutboxDispatcher.timerFactory = (_, _) => _InertTimer();
+    OutboxDispatcher.paceTimerFactory = immediatePaceTimer;
     OutboxDispatcher.lifecycleObserverEnabled = false;
   });
 
@@ -156,6 +158,7 @@ void main() {
     ErrorReporter.sendOverride = null;
     Clock.now = originalNow;
     OutboxDispatcher.timerFactory = originalTimerFactory;
+    OutboxDispatcher.paceTimerFactory = null;
     OutboxDispatcher.lifecycleObserverEnabled = originalLifecycle;
   });
 

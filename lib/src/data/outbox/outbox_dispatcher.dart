@@ -112,9 +112,18 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// (row 12). A larger event gets its online attempt only.
   static const int maxPersistedBodyBytes = 64 * 1024;
 
+  /// The shortest time between the starts of two sends of one drain pass
+  /// (row 19): a backlog goes out at most 5 requests per second.
+  static const Duration minSendInterval = Duration(milliseconds: 200);
+
   @visibleForTesting
   static Timer Function(Duration delay, void Function() callback) timerFactory = (delay, callback) =>
       Timer(delay, callback);
+
+  /// Makes the drain's [minSendInterval] wait; null means [timerFactory].
+  /// Separate so tests can let the pace elapse without touching pauses.
+  @visibleForTesting
+  static Timer Function(Duration delay, void Function() callback)? paceTimerFactory;
 
   @visibleForTesting
   static double Function() jitter = () => Random().nextDouble();
@@ -146,6 +155,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Timer? _modalTimer;
   final Set<String> _modalRetryOverrides = {};
   Timer? _timer;
+
+  /// The drain's wait for [minSendInterval] between two sends. Not a pause:
+  /// [_timer] and [_pause] stay untouched, and [clear] or the move to the
+  /// background end it early through [_paceWait].
+  Timer? _paceTimer;
+  Completer<void>? _paceWait;
 
   /// What holds ordinary entries back, and until when. The timer only wakes
   /// the queue at [_pauseUntil]: in the background it is cancelled while the
@@ -610,6 +625,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// A Retry-After pause is the exception: the server asked for it, so no
   /// event is sent and the pause keeps its end; only due modal WRIMP, which
   /// queue pauses never hold back, goes out, and the call then completes.
+  ///
+  /// Sends are paced at [minSendInterval], so a full queue of 500 entries
+  /// takes about 100 s before the call completes.
   Future<void> flush() async {
     // Optional buffering may be disabled while mandatory WRIMP still drains.
     // With no mandatory entries, preserve the disabled queue's no-op behavior.
@@ -658,6 +676,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// online path still owns while the clear waits behind an earlier write.
   Future<void> clear() async {
     _epoch++;
+    _endPaceWait();
     _resetBackoff();
     try {
       await _store.clearWhere((entry) => !entry.isModalImpression);
@@ -675,6 +694,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   @visibleForTesting
   Future<void> clearAllForTests() async {
     _epoch++;
+    _endPaceWait();
     _modalRetryOverrides.clear();
     _modalTimer?.cancel();
     _modalTimer = null;
@@ -764,6 +784,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
   void _armModalTimer() {
     _modalTimer?.cancel();
     _modalTimer = null;
+    // Row 18: no timer in the background; the return to the foreground
+    // wakes due retries and arms it again.
+    if (_inBackground) return;
     DateTime? earliest;
     final now = Clock.now();
     final isCurrent = _currentFilter();
@@ -789,9 +812,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
     // after a delivery may leave the entry queued and send it twice, which is
     // a very different problem from a queue that cannot be read at all.
     var phase = 'prune';
-    // Every drop of this pass, reported as one summary per reason when the
-    // pass ends, however it ends: a failing write cannot swallow it.
-    final drops = _Drops();
+    // The drops of the prune, then those of the sends: one summary per
+    // reason for each, however the pass ends, so a failing write cannot
+    // swallow it. The prune's goes out as soon as it is done, since a paced
+    // pass over a long queue may take minutes.
+    var drops = _Drops();
+    // When the previous send of this pass began, for [minSendInterval].
+    DateTime? lastSendAt;
     try {
       await _store.sync();
       final expired = await _store.pruneExpired(maxAge: _settings().maxAge, now: Clock.now());
@@ -805,10 +832,17 @@ class OutboxDispatcher with WidgetsBindingObserver {
         _dropped(e);
         drops.add('overflow', e);
       }
+      _reportAll(drops);
+      drops = _Drops();
 
       while (true) {
         phase = 'queue';
         if (!_canDrain) return;
+        // In the background no timer runs (row 18), so the pass stops after
+        // the send that was under way, however long it took; the return to
+        // the foreground starts a new one. A pass begun in the background
+        // (an explicit flush, an online send) still makes its first send.
+        if (_inBackground && lastSendAt != null) return;
         final entry = _nextEntry();
         if (entry == null) return;
 
@@ -820,10 +854,25 @@ class OutboxDispatcher with WidgetsBindingObserver {
           continue;
         }
 
+        // Row 19: at most one send per [minSendInterval]. Whatever changed
+        // during the wait (a pause, a clear, another key, an entry the
+        // online path took) is looked at again from the top.
+        final wait = _paceDelay(lastSendAt);
+        if (wait > Duration.zero) {
+          final epoch = _epoch;
+          await _waitForPace(wait);
+          if (epoch != _epoch || _inBackground) return;
+          // The interval is over; with a clock that stands still (or moved
+          // back) it would not look over by [Clock.now].
+          lastSendAt = null;
+          continue;
+        }
+
         // Only the send is classified; every drop is recorded before the store
         // is touched, so a failing write cannot swallow the report.
         _modalRetryOverrides.remove(entry.id);
         _sendAttempts++;
+        lastSendAt = Clock.now();
         final epoch = _epoch;
         final configuration = _configurationGeneration;
         try {
@@ -903,6 +952,36 @@ class OutboxDispatcher with WidgetsBindingObserver {
     } finally {
       _reportAll(drops);
     }
+  }
+
+  /// What is left of [minSendInterval] since the send begun at [lastSendAt];
+  /// zero for the first send of a pass. A clock that moved back waits the
+  /// interval, no longer.
+  Duration _paceDelay(DateTime? lastSendAt) {
+    if (lastSendAt == null) return Duration.zero;
+    final elapsed = Clock.now().difference(lastSendAt);
+    if (elapsed.isNegative) return minSendInterval;
+    return elapsed >= minSendInterval ? Duration.zero : minSendInterval - elapsed;
+  }
+
+  /// Completes after [delay], or earlier through [_endPaceWait].
+  Future<void> _waitForPace(Duration delay) {
+    final wait = Completer<void>();
+    _paceWait = wait;
+    final timer = (paceTimerFactory ?? timerFactory)(delay, () => _endPaceWait(wait));
+    // A timer that fired at once has already ended the wait.
+    if (identical(_paceWait, wait)) _paceTimer = timer;
+    return wait.future;
+  }
+
+  /// Ends the drain's pacing wait, [which] one or whichever is running.
+  void _endPaceWait([Completer<void>? which]) {
+    final wait = _paceWait;
+    if (wait == null || (which != null && !identical(which, wait))) return;
+    _paceWait = null;
+    _paceTimer?.cancel();
+    _paceTimer = null;
+    wait.complete();
   }
 
   /// Counts a server failure or local exception against the stored [entry]:
@@ -1052,6 +1131,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       case AppLifecycleState.detached:
         _inBackground = true;
         _cancelTimer();
+        _endPaceWait();
         _modalTimer?.cancel();
         _modalTimer = null;
       case AppLifecycleState.inactive:

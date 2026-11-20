@@ -13,6 +13,7 @@ import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../support/inert_timer.dart';
 
 class _LongError implements Exception {
   @override
@@ -97,6 +98,7 @@ void main() {
     ErrorReporter.sendOverride = sent.add;
     Clock.now = () => t0;
     OutboxDispatcher.timerFactory = _FakeTimer.new;
+    OutboxDispatcher.paceTimerFactory = immediatePaceTimer;
     OutboxDispatcher.jitter = () => 0.5;
     OutboxDispatcher.lifecycleObserverEnabled = false;
   });
@@ -106,6 +108,7 @@ void main() {
     ErrorReporter.instance.resetLaunchFingerprintsForTests();
     Clock.now = originalNow;
     OutboxDispatcher.timerFactory = originalTimerFactory;
+    OutboxDispatcher.paceTimerFactory = null;
     OutboxDispatcher.jitter = originalJitter;
     OutboxDispatcher.lifecycleObserverEnabled = originalLifecycleObserverEnabled;
     ErrorReporter.disableNetworkForTests = originalDisableNetwork;

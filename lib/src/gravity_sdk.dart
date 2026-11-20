@@ -195,7 +195,8 @@ class GravitySDK {
   /// server asked for with `Retry-After` is respected: no event is sent and
   /// the call completes at once. For network restoration use
   /// [notifyNetworkAvailable], which preserves server-error pauses.
-  /// Completes when empty or blocked by a failure.
+  /// Completes when empty or blocked by a failure. Queued events go out at
+  /// most 5 per second, so a full queue of 500 takes about 100 s.
   ///
   /// With [offlineQueue] disabled, only mandatory modal WRIMP is drained.
   /// A queued event without identity waits for the session initialisation that

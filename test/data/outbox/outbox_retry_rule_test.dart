@@ -15,6 +15,7 @@ import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../support/inert_timer.dart';
 
 class _FakeTimer implements Timer {
   _FakeTimer(this.delay, this.callback);
@@ -143,6 +144,7 @@ void main() {
       timers.add(timer);
       return timer;
     };
+    OutboxDispatcher.paceTimerFactory = immediatePaceTimer;
     OutboxDispatcher.jitter = () => 0.5;
     OutboxDispatcher.lifecycleObserverEnabled = false;
   });
@@ -152,6 +154,7 @@ void main() {
     ErrorReporter.instance.resetLaunchFingerprintsForTests();
     Clock.now = originalNow;
     OutboxDispatcher.timerFactory = originalTimerFactory;
+    OutboxDispatcher.paceTimerFactory = null;
     OutboxDispatcher.jitter = originalJitter;
     OutboxDispatcher.lifecycleObserverEnabled = originalLifecycleObserverEnabled;
     ErrorReporter.disableNetworkForTests = originalDisableNetwork;

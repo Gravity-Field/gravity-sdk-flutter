@@ -71,6 +71,7 @@ void main() {
     OutboxDispatcher.lifecycleObserverEnabled = false;
     Api.retryDelays = const [];
     OutboxDispatcher.timerFactory = (_, _) => InertTimer();
+    OutboxDispatcher.paceTimerFactory = immediatePaceTimer;
     deadPort = await deadLoopbackPort();
     server = await RecordingServer.bind();
   });
@@ -80,6 +81,7 @@ void main() {
     OutboxDispatcher.lifecycleObserverEnabled = true;
     Api.retryDelays = originalRetryDelays;
     OutboxDispatcher.timerFactory = originalTimerFactory;
+    OutboxDispatcher.paceTimerFactory = null;
   });
 
   test('row 15: events saved before initialize, offline → initialize → network → delivered', () async {
