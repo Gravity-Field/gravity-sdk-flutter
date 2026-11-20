@@ -320,7 +320,7 @@ void main() {
     await waitFor(() => events().isNotEmpty, 'the request must reach the server');
     expect(
       storeReports,
-      contains('OutboxDispatcher.reserve'),
+      contains('OutboxDispatcher.persist'),
       reason: 'the reservation was refused before the request went out',
     );
     expect(await disk.outbox(), isEmpty);

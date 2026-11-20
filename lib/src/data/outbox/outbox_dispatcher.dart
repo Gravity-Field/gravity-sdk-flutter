@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/widgets.dart';
@@ -106,6 +107,10 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   /// See [retryBudgetAttempts].
   static const Duration retryBudgetAge = Duration(hours: 24);
+
+  /// The largest body, in UTF-8 bytes of its JSON, that is written to disk
+  /// (row 12). A larger event gets its online attempt only.
+  static const int maxPersistedBodyBytes = 64 * 1024;
 
   @visibleForTesting
   static Timer Function(Duration delay, void Function() callback) timerFactory = (delay, callback) =>
@@ -485,9 +490,25 @@ class OutboxDispatcher with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _persist(OutboxEntry entry, String section, {bool Function()? precondition}) async {
+  /// Writes [entry] for [enqueue] or [reserve] ([phase]). A body over
+  /// [maxPersistedBodyBytes] is not written (one warning per launch); a
+  /// write the storage refuses is one error per launch, whichever step
+  /// tried it.
+  Future<bool> _persist(OutboxEntry entry, String phase, {bool Function()? precondition}) async {
     final settings = _settings();
     if (!settings.enabled && !entry.isModalImpression) return false;
+    final bytes = utf8.encode(jsonEncode(entry.body)).length;
+    if (bytes > maxPersistedBodyBytes) {
+      _log('${entry.kind.name} ${entry.id} too large to persist: $bytes bytes');
+      ErrorReporter.instance.report(
+        message: 'Outbox entry too large to persist',
+        level: 'warning',
+        section: 'OutboxDispatcher.persist',
+        extra: {'bytes': bytes},
+        tags: const {'category': 'delivery', 'outcome': 'too_large'},
+      );
+      return false;
+    }
     final stamped = entry.copyWith(namespace: _namespace());
     try {
       final dropped = precondition == null
@@ -502,7 +523,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       if (dropped.isNotEmpty) _reportDrops('overflow', dropped);
       return !dropped.any((e) => e.id == entry.id);
     } catch (error, stackTrace) {
-      _reportStoreError(section, error, stackTrace);
+      _reportStoreError('persist', error, stackTrace, extra: {'phase': phase}, level: 'error');
       return false;
     }
   }
@@ -1167,11 +1188,17 @@ class OutboxDispatcher with WidgetsBindingObserver {
     );
   }
 
-  void _reportStoreError(String section, Object error, StackTrace stackTrace, {Map<String, dynamic>? extra}) {
+  void _reportStoreError(
+    String section,
+    Object error,
+    StackTrace stackTrace, {
+    Map<String, dynamic>? extra,
+    String level = 'warning',
+  }) {
     _log('store unavailable in $section${extra == null ? '' : ' $extra'}: ${ErrorReporter.messageForError(error)}');
     ErrorReporter.instance.report(
       message: 'Outbox store unavailable: ${ErrorReporter.messageForError(error)}',
-      level: 'warning',
+      level: level,
       section: 'OutboxDispatcher.$section',
       stacktrace: stackTrace.toString(),
       extra: extra,
