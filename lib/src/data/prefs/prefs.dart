@@ -10,7 +10,7 @@ class Prefs {
   static const _keyUserId = 'gravity_user_id';
   static const _keyEventLifetime = 'gravity_event_lifetime';
   static const _keyDeviceId = 'gravity_device_id';
-  /// The queue as 0.24.0–0.26.2 stored it: one JSON array. Read only to
+  /// The queue as 0.23.0–0.26.2 stored it: one JSON array. Read only to
   /// migrate it to per-entry keys.
   static const _keyOutbox = 'gravity_outbox';
 

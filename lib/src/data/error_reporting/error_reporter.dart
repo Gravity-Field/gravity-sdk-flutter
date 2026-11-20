@@ -124,11 +124,20 @@ class ErrorReporter {
   /// rethrows. The mark sits on the error object, so it travels with a
   /// rethrow but never covers another failure of the same kind. A value
   /// that cannot carry a mark (a string, a number, a record) is ignored.
-  /// Never throw a `const` error that is reported with a cause: every throw
-  /// of it would be the same, already marked object.
+  /// [report] marks a cause only once its report was admitted (or its type
+  /// already went out this launch, or the policy skips it), and takes the
+  /// mark back when that report is not delivered: a `const` error, which is
+  /// the same object on every throw, must not go silent for the launch
+  /// because its first report was cut by the per-minute limit or lost.
   static void markReported(Object error) {
     try {
       _reported[error] = true;
+    } catch (_) {}
+  }
+
+  static void _unmark(Object error) {
+    try {
+      _reported[error] = null;
     } catch (_) {}
   }
 
@@ -157,8 +166,10 @@ class ErrorReporter {
   /// what happens to it: network failures, HTTP 499 and 404 on `/choose` are
   /// not reported, and a TLS failure becomes one constant warning per launch.
   /// A [cause] that was already reported, by this layer or another one, is
-  /// not reported again ([wasReported]); otherwise it is marked as reported
-  /// here, whether or not the policy and the limits let the report through.
+  /// not reported again ([wasReported]). Otherwise it is marked as reported
+  /// here when the policy skips it, when its type already went out this
+  /// launch, or when the report is admitted; a report cut by the per-minute
+  /// limit leaves it unmarked, and one whose delivery fails unmarks it.
   /// A [cause] that is an HTTP failure adds the request (url, method, status,
   /// dio type) to `extra`, under the keys the caller passed.
   void report({
@@ -172,15 +183,18 @@ class ErrorReporter {
   }) {
     // One failure, one report: the lowest layer that knows the context
     // reports it, and every layer above it that catches it again stays quiet.
-    if (cause != null) {
-      if (wasReported(cause)) return;
-      markReported(cause);
-    }
+    if (cause != null && wasReported(cause)) return;
     // No transport or test sink can consume this report. Avoid platform work
     // and timeout timers in a widget zone that is about to be disposed.
-    if (disableNetworkForTests && sendOverride == null && observer == null) return;
+    if (disableNetworkForTests && sendOverride == null && observer == null) {
+      if (cause != null) markReported(cause);
+      return;
+    }
     final details = cause is DioException ? {..._requestExtra(cause), ...?extra} : extra;
-    switch (_verdictFor(cause)) {
+    final verdict = _verdictFor(cause);
+    // A failure the policy handles is accounted for whatever happens next.
+    if (cause != null && verdict != ReportVerdict.send) markReported(cause);
+    switch (verdict) {
       case ReportVerdict.send:
         break;
       case ReportVerdict.skip:
@@ -200,7 +214,11 @@ class ErrorReporter {
       final cleanSection = _sanitizeUrls(section);
       final cleanMessage = _sanitizeBounded(message, _maxMessageLength);
       final fingerprint = fingerprintFor(cleanSection, cleanMessage);
-      if (_launchFingerprints.contains(fingerprint)) return;
+      if (_launchFingerprints.contains(fingerprint)) {
+        // The launch's report of this type stands for it.
+        if (cause != null) markReported(cause);
+        return;
+      }
       final cleanStacktrace = _sanitizeBounded(stacktrace ?? '', _maxStacktraceLength);
       final now = Clock.now();
       _recentTimestamps.removeWhere((t) => now.difference(t) >= _window);
@@ -211,6 +229,7 @@ class ErrorReporter {
       _inFlight++;
       _launchFingerprints.add(fingerprint);
       admittedFingerprint = fingerprint;
+      if (cause != null) markReported(cause);
 
       final payload = {
         'message': cleanMessage,
@@ -242,7 +261,10 @@ class ErrorReporter {
       void settle(bool keepType) {
         admittedFingerprint = null;
         _inFlight--;
-        if (!keepType) _launchFingerprints.remove(fingerprint);
+        if (!keepType) {
+          _launchFingerprints.remove(fingerprint);
+          if (cause != null) _unmark(cause);
+        }
       }
 
       if (delivery is Future<bool>) {
@@ -255,6 +277,7 @@ class ErrorReporter {
       if (unsettled != null) {
         _inFlight--;
         _launchFingerprints.remove(unsettled);
+        if (cause != null) _unmark(cause);
       }
     }
   }

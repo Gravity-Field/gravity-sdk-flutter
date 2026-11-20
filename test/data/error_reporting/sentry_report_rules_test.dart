@@ -280,6 +280,35 @@ void main() {
       expect(sent, hasLength(1), reason: 'the type is already known; the facade adds no second one');
     });
 
+    test('a const error cut by the per-minute limit is reported once the window has passed', () {
+      ErrorReporter.instance.resetRateLimitForTests();
+      for (var i = 0; i < 10; i++) {
+        report('Filler', section: 'Filler${String.fromCharCode(65 + i)}');
+      }
+      const error = FormatException('Modal impression fingerprint missing');
+      ErrorReporter.instance.report(message: 'const', level: 'error', section: 'Const.cause', cause: error);
+      expect(sent, hasLength(10));
+
+      now = now.add(const Duration(seconds: 61));
+      ErrorReporter.instance.report(message: 'const', level: 'error', section: 'Const.cause', cause: error);
+      expect(sent, hasLength(11));
+      expect((sent.last['tags'] as Map)['section'], 'Const.cause');
+    });
+
+    test('a const error whose report was not delivered is reported again', () {
+      var attempts = 0;
+      ErrorReporter.sendOverride = (payload) {
+        attempts++;
+        if (attempts == 1) throw StateError('sdk-sentry unreachable');
+        sent.add(payload);
+      };
+      const error = FormatException('Invalid modal impression entry');
+      ErrorReporter.instance.report(message: 'const', level: 'error', section: 'Const.undelivered', cause: error);
+      ErrorReporter.instance.report(message: 'const', level: 'error', section: 'Const.undelivered', cause: error);
+      expect(attempts, 2);
+      expect(sent, hasLength(1));
+    });
+
     test('a skipped network failure is not reported by a higher layer either', () {
       final error = dio(DioExceptionType.connectionError);
       ErrorReporter.instance.report(message: 'repo', level: 'error', section: 'GravityRepo.visit', cause: error);

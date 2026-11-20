@@ -223,7 +223,7 @@ class OutboxStore {
     return byTime != 0 ? byTime : a.id.compareTo(b.id);
   }
 
-  /// Moves the queue an SDK of 0.24.0–0.26.2 left under its single key into
+  /// Moves the queue an SDK of 0.23.0–0.26.2 left under its single key into
   /// per-entry keys of [namespace], after everything already queued and in
   /// the legacy order. Safe to cut short at any point (a failed write, a
   /// killed process): the next launch resumes it without duplicates.
@@ -301,6 +301,9 @@ class OutboxStore {
           if (!moved.add(entry.id)) continue;
           await _write(entry);
           migrated.add(entry);
+          // Per entry, not once after the loop: a migration cut short leaves
+          // the entries it wrote on disk, where a [refresh] of this launch
+          // may read and deliver them; a later launch must know they moved.
           await _prefs.setOutboxMigration(_MigrationMarker(hash, base, moved, done: false).encode());
           recorded = Set.of(moved);
         }

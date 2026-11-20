@@ -17,9 +17,11 @@ import 'package:gravity_sdk/src/utils/logger.dart';
 typedef OutboxSender = Future<void> Function(OutboxEntry entry);
 
 /// The entry failed before its request went out (reading the session, a
-/// storage write): it waits like for the network, without an attempt of its
-/// own and without a report. A failure of `/visit` or of the session setup
-/// is reported by its own path.
+/// storage write): it waits without an attempt of its own and without a
+/// report. A server that failed the session request ([cause] 408, 429 or
+/// 5xx from `/visit`) starts a server pause, or waits out its
+/// `Retry-After`; any other cause waits like for the network. A failure of
+/// `/visit` or of the session setup is reported by its own path.
 class OutboxNotSent implements Exception {
   const OutboxNotSent(this.cause);
   final Object cause;
@@ -383,7 +385,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     unawaited(_acquire());
     try {
       await _store.load();
-      // A queue left by 0.24.0–0.26.2 joins the namespace of the first
+      // A queue left by 0.23.0–0.26.2 joins the namespace of the first
       // initialize; without one it waits for a later launch.
       final namespace = _namespace();
       _firstNamespace = namespace;
@@ -450,7 +452,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
         _dropped(entry);
         _reportDrops('rejected', [entry], error: error, stackTrace: stackTrace);
       } else {
-        _reportStoreError('modalBestEffort', error, stackTrace);
+        // The report policy skips a network failure: nothing went wrong
+        // with storage that this send could tell about.
+        _reportStoreError('modalBestEffort', error, stackTrace, cause: error);
       }
       return persisted;
     } finally {
@@ -496,10 +500,14 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   /// The online send of a reserved entry failed for a reason worth a retry:
   /// hand it to the drain. [failure] is what the send threw, with its
-  /// [stackTrace], or null when the event never went on the wire.
+  /// [stackTrace], or null when the event never went on the wire; then
+  /// [cause] is what kept it off the wire, if known.
   ///
-  /// Without a [failure], or after a network failure, the drain is woken at
-  /// once. A server that answered is not asked again right away: a server
+  /// A [cause] that is the server failing the session request (408, 429,
+  /// 5xx from `/visit`) starts a server pause, or waits out its
+  /// `Retry-After`, without counting an attempt or reporting (`/visit`
+  /// reports its own failure). Any other [cause], no [failure] at all, or a
+  /// network failure wake the drain at once. A server that answered is not asked again right away: a server
   /// failure (408, 5xx, 429 without `Retry-After`) counts as the entry's
   /// first attempt and starts a server pause, and `Retry-After` or a
   /// configuration failure pause the queue as they do for a queued send.
@@ -508,21 +516,30 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// opens no incident of its own. A pause of the same kind that is already
   /// running keeps its step and its end. A TLS failure is reported like one
   /// of a queued send: one warning per launch.
-  Future<void> release(String id, {Object? failure, StackTrace? stackTrace}) async {
+  Future<void> release(String id, {Object? failure, Object? cause, StackTrace? stackTrace}) async {
     if (!_inFlight.contains(id)) return;
+    if (failure == null && cause != null) {
+      final server = _sessionServerFailure(cause);
+      if (server != null) {
+        _pauseUnlessLonger(server.$1, retryAfter: server.$2);
+        _inFlight.remove(id);
+        _log('released $id to the queue after a session server failure, pending ${_store.length}');
+        return;
+      }
+    }
     final classified = failure == null ? null : classifyDeliveryFailure(failure, now: Clock.now());
     switch (classified?.kind) {
       case DeliveryFailureKind.server:
-        if (_pauseAfterOnlineFailure(OutboxPause.server)) {
+        if (_pauseUnlessLonger(OutboxPause.server)) {
           _reportPauseIncident(OutboxPause.server, classified!.status);
         }
         await _countOnlineAttempt(id, failure!, stackTrace ?? StackTrace.current);
       case DeliveryFailureKind.retryAfter:
-        if (_pauseAfterOnlineFailure(OutboxPause.retryAfter, retryAfter: classified!.retryAfter)) {
+        if (_pauseUnlessLonger(OutboxPause.retryAfter, retryAfter: classified!.retryAfter)) {
           _reportPauseIncident(OutboxPause.retryAfter, classified.status);
         }
       case DeliveryFailureKind.configuration:
-        if (_pauseAfterOnlineFailure(OutboxPause.configuration)) {
+        if (_pauseUnlessLonger(OutboxPause.configuration)) {
           _reportPauseIncident(OutboxPause.configuration, classified!.status);
         }
       case DeliveryFailureKind.network:
@@ -558,13 +575,22 @@ class OutboxDispatcher with WidgetsBindingObserver {
     }
   }
 
-  /// Pauses the queue after an online send the server failed. The online
-  /// path does not wait for a pause, so one may already be running: the same
-  /// kind keeps its step and end, and another kind that ends later stays. A
-  /// network pause always gives way, since the server was reached. Returns
-  /// whether [pause] is what holds the queue now.
-  bool _pauseAfterOnlineFailure(OutboxPause pause, {Duration? retryAfter}) {
-    if (_pause == pause) return true;
+  /// Pauses the queue after a failed send. The online path does not wait for
+  /// a pause, and a drain's send may be on the wire while it sets one, so a
+  /// pause may already be running: the same kind keeps its step and end
+  /// (a later `Retry-After` extends a Retry-After pause, an earlier one does
+  /// not shorten it), and another kind that ends later stays. A network
+  /// pause always gives way to a server answer. Returns whether [pause] is
+  /// what holds the queue now.
+  bool _pauseUnlessLonger(OutboxPause pause, {Duration? retryAfter}) {
+    if (_pause == pause) {
+      final until = _pauseUntil;
+      if (pause == OutboxPause.retryAfter && until != null) {
+        final end = Clock.now().toUtc().add(retryAfter ?? minRetryAfter);
+        if (end.isAfter(until)) _startPause(pause, retryAfter ?? minRetryAfter);
+      }
+      return true;
+    }
     final delay = _nextDelay(pause, retryAfter: retryAfter);
     final until = _pauseUntil;
     if (_pause != OutboxPause.none &&
@@ -1054,11 +1080,18 @@ class OutboxDispatcher with WidgetsBindingObserver {
             return;
           }
           // It never went out (e.g. the disk refused the identity the event
-          // needs): wait like for the network, without an attempt or a report,
-          // and [flush] must not take it for one either.
+          // needs, or /visit failed): no attempt and no report, and [flush]
+          // must not take it for one either. A server that failed the
+          // session request is not asked again at once; anything else waits
+          // like for the network.
           if (error is OutboxNotSent) {
             _sendAttempts--;
-            _schedulePause(OutboxPause.network);
+            final server = _sessionServerFailure(error.cause);
+            if (server != null) {
+              _pauseUnlessLonger(server.$1, retryAfter: server.$2);
+            } else {
+              _pauseUnlessLonger(OutboxPause.network);
+            }
             return;
           }
           if (entry.isModalImpression) {
@@ -1071,7 +1104,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
               // The reporter turns TLS into one warning per launch and skips
               // the rest of the network failures.
               if (failure.isTls) _reportTlsFailure(error, stackTrace);
-              _schedulePause(OutboxPause.network);
+              _pauseUnlessLonger(OutboxPause.network);
               return;
             // A local exception is retried like a server failure.
             case DeliveryFailureKind.local:
@@ -1079,12 +1112,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
               if (failure.kind == DeliveryFailureKind.local) _reportLocalFailure(error, stackTrace);
               if (!await _countFailure(entry, error, stackTrace, drops)) continue;
               if (epoch != _epoch) return;
-              _schedulePause(OutboxPause.server);
+              _pauseUnlessLonger(OutboxPause.server);
               return;
             // The server said how long to wait: not an attempt of the entry.
             case DeliveryFailureKind.retryAfter:
               _reportPauseIncident(OutboxPause.retryAfter, failure.status);
-              _schedulePause(OutboxPause.retryAfter, retryAfter: failure.retryAfter);
+              _pauseUnlessLonger(OutboxPause.retryAfter, retryAfter: failure.retryAfter);
               return;
             // Not this entry's fault: every entry would get the same answer.
             // Nothing is counted or dropped.
@@ -1093,7 +1126,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
               // wire: try the new setup at once.
               if (configuration != _configurationGeneration) continue;
               _reportPauseIncident(OutboxPause.configuration, failure.status);
-              _schedulePause(OutboxPause.configuration);
+              _pauseUnlessLonger(OutboxPause.configuration);
               return;
             case DeliveryFailureKind.rejected:
               final reason = 'HTTP ${failure.status}';
@@ -1180,10 +1213,22 @@ class OutboxDispatcher with WidgetsBindingObserver {
     return true;
   }
 
-  /// Holds ordinary entries back for the next step of [pause]'s schedule,
-  /// or, for [OutboxPause.retryAfter], exactly [retryAfter].
-  void _schedulePause(OutboxPause pause, {Duration? retryAfter}) =>
-      _startPause(pause, _nextDelay(pause, retryAfter: retryAfter));
+  /// The pause a session request the server failed calls for ([cause] of
+  /// an [OutboxNotSent], or what kept an online event off the wire): a
+  /// server pause, or the `Retry-After` it asked for; null for any other
+  /// cause, which waits like for the network.
+  static (OutboxPause, Duration?)? _sessionServerFailure(Object cause) {
+    var inner = cause;
+    while (inner is OutboxNotSent) {
+      inner = inner.cause;
+    }
+    final failure = classifyDeliveryFailure(inner, now: Clock.now());
+    return switch (failure.kind) {
+      DeliveryFailureKind.server => (OutboxPause.server, null),
+      DeliveryFailureKind.retryAfter => (OutboxPause.retryAfter, failure.retryAfter),
+      _ => null,
+    };
+  }
 
   /// The next step of [pause]'s schedule, jitter included; the step itself
   /// moves on only in [_startPause].
@@ -1459,6 +1504,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     StackTrace stackTrace, {
     Map<String, dynamic>? extra,
     String level = 'warning',
+    Object? cause,
   }) {
     _log('store unavailable in $section${extra == null ? '' : ' $extra'}: ${ErrorReporter.messageForError(error)}');
     ErrorReporter.instance.report(
@@ -1468,6 +1514,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       stacktrace: stackTrace.toString(),
       extra: extra,
       tags: const {'category': 'delivery', 'outcome': 'store_error'},
+      cause: cause,
     );
   }
 

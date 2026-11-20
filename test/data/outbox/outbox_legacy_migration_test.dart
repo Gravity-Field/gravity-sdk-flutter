@@ -476,6 +476,20 @@ void main() {
       expect(await legacyKeyPresent(), isFalse);
     });
 
+    test('an entry another engine read from disk after a failed write is not migrated again', () async {
+      final first = OutboxStore(prefs: _FlakyMigrationPrefs(failWriteAt: 2)); // e1 written, e2 lost
+      await expectLater(first.migrateLegacy(ns), throwsStateError);
+      // A peer's refresh reads what the cut-short migration left on disk;
+      // the owner delivers it.
+      await first.refresh();
+      expect(first.snapshot().map((e) => e.id), ['e1']);
+      await first.removeById('e1');
+
+      final next = OutboxStore(prefs: Prefs.forTesting());
+      await next.migrateLegacy(ns);
+      expect(next.snapshot().map((e) => e.id), ['e2', 'e3'], reason: 'e1 was delivered once already');
+    });
+
     test('a loaded entry the marker could not record waits for a later launch', () async {
       // e1 written, then killed before the marker recorded it.
       await launch(_FlakyMigrationPrefs(failMarkerAt: 2));

@@ -1012,4 +1012,148 @@ void main() {
     expect(sent.single['message'], 'Outbox dropped 1 entries: HTTP 422');
     expect((sent.single['extra'] as Map)['reason'], 'HTTP 422');
   });
+
+  group('pauses the online path and a drain set together', () {
+    test('a later Retry-After extends a running Retry-After pause', () async {
+      final d = dispatcher();
+      await d.start();
+      expect(await d.reserve(entry('o1')), isTrue);
+      await d.release('o1', failure: http(429, retryAfter: '30'));
+      expect(d.pauseUntil, t0.add(const Duration(seconds: 30)));
+
+      expect(await d.reserve(entry('o2')), isTrue);
+      await d.release('o2', failure: http(429, retryAfter: '3600'));
+
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(d.pauseUntil, t0.add(const Duration(hours: 1)));
+      expect(timers.where((t) => t.isActive).single.delay, const Duration(hours: 1));
+    });
+
+    test('an earlier Retry-After does not shorten a running one', () async {
+      final d = dispatcher();
+      await d.start();
+      expect(await d.reserve(entry('o1')), isTrue);
+      await d.release('o1', failure: http(429, retryAfter: '3600'));
+      expect(await d.reserve(entry('o2')), isTrue);
+      await d.release('o2', failure: http(429, retryAfter: '30'));
+
+      expect(d.pauseUntil, t0.add(const Duration(hours: 1)));
+      expect(timers.where((t) => t.isActive).single.delay, const Duration(hours: 1));
+    });
+
+    for (final (name, failure) in [
+      ('a 503', http503()),
+      ('a network failure', dio(DioExceptionType.connectionError)),
+    ]) {
+      test('$name of a queued send does not cut short a Retry-After the online path set meanwhile', () async {
+        final onWire = Completer<void>();
+        final d = OutboxDispatcher(
+          store: store,
+          sender: (e) async {
+            await onWire.future;
+            throw failure;
+          },
+          settings: () => const OfflineQueueSettings(),
+        );
+        await store.append(entry('q'), maxEntries: 500);
+        await d.start();
+        await settle();
+        expect(d.isDraining, isTrue);
+
+        expect(await d.reserve(entry('online')), isTrue);
+        await d.release('online', failure: http(429, retryAfter: '3600'));
+        onWire.complete();
+        await settle();
+
+        expect(d.pause, OutboxPause.retryAfter);
+        expect(d.pauseUntil, t0.add(const Duration(hours: 1)));
+        expect(timers.where((t) => t.isActive).single.delay, const Duration(hours: 1));
+      });
+    }
+  });
+
+  group('an event kept off the wire by its session request', () {
+    test('a server failure of /visit in a drain starts a server pause without an attempt', () async {
+      final d = await failOnce(OutboxNotSent(http503()));
+
+      expect(stored().attempts, 0);
+      expect(stored().firstServerErrorAt, isNull);
+      expect(d.pause, OutboxPause.server);
+      expect(timers.single.delay, const Duration(seconds: 5));
+      expect(sent, isEmpty, reason: '/visit reports its own failure');
+
+      // A success elsewhere does not end it.
+      d.onRequestSucceeded();
+      expect(d.pause, OutboxPause.server);
+    });
+
+    test('a Retry-After of /visit in a drain is waited out without an attempt', () async {
+      final d = await failOnce(OutboxNotSent(http(503, retryAfter: '120')));
+
+      expect(stored().attempts, 0);
+      expect(d.pause, OutboxPause.retryAfter);
+      expect(d.pauseUntil, t0.add(const Duration(seconds: 120)));
+      expect(sent, isEmpty);
+    });
+
+    test('a network failure of /visit in a drain still pauses like the network', () async {
+      final d = await failOnce(OutboxNotSent(dio(DioExceptionType.connectionError)));
+
+      expect(stored().attempts, 0);
+      expect(d.pause, OutboxPause.network);
+      expect(sent, isEmpty);
+    });
+
+    test('a server failure of /visit on the online path starts a server pause without an attempt', () async {
+      final d = dispatcher();
+      await d.start();
+      expect(await d.reserve(entry('online')), isTrue);
+      await d.release('online', cause: http503());
+
+      expect(stored().attempts, 0);
+      expect(stored().firstServerErrorAt, isNull);
+      expect(d.pause, OutboxPause.server);
+      expect(senderCalls, 0, reason: 'the server that just failed is not asked again at once');
+      expect(sent, isEmpty);
+    });
+
+    test('a network failure of /visit on the online path wakes the drain as before', () async {
+      final d = dispatcher();
+      await d.start();
+      expect(await d.reserve(entry('online')), isTrue);
+      await d.release('online', cause: dio(DioExceptionType.connectionError));
+      await settle();
+
+      expect(d.pause, OutboxPause.none);
+      expect(delivered, ['online']);
+    });
+  });
+
+  group('a modal WRIMP that could not be stored', () {
+    OutboxEntry largeModal() => OutboxEntry(
+      id: 'w',
+      kind: OutboxKind.engagement,
+      createdAt: t0,
+      body: {'id': 'w', 'modalImpression': true, 'pad': 'x' * (OutboxDispatcher.maxPersistedBodyBytes + 1)},
+    );
+
+    test('a network failure of its one send is not reported', () async {
+      failures.add(dio(DioExceptionType.connectionError));
+      final d = dispatcher();
+      await d.start();
+
+      expect(await d.deliverModal(largeModal()), isFalse);
+      expect(senderCalls, 1);
+      expect(reportsIn('OutboxDispatcher.modalBestEffort'), isEmpty);
+    });
+
+    test('a server failure of its one send is still reported', () async {
+      failures.add(http503());
+      final d = dispatcher();
+      await d.start();
+
+      expect(await d.deliverModal(largeModal()), isFalse);
+      expect(reportsIn('OutboxDispatcher.modalBestEffort'), hasLength(1));
+    });
+  });
 }

@@ -18,7 +18,7 @@ Future<List<Map<String, dynamic>>> readDiskOutbox() async {
 }
 
 /// Initial values for `SharedPreferences.setMockInitialValues` holding a
-/// queue the way 0.24.0–0.26.2 stored it: one JSON array under one key.
+/// queue the way 0.23.0–0.26.2 stored it: one JSON array under one key.
 Map<String, Object> legacyOutboxSeed(List<Object?> entries) => {'gravity_outbox': jsonEncode(entries)};
 
 /// Whether a platform store key (`flutter.`-prefixed) holds a queue entry.

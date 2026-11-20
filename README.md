@@ -235,8 +235,8 @@ GravitySDK.instance.setOptions(
   staleContentTimeout: const Duration(seconds: 10),
 );
 
-// Свой детектор сети? Дёрните очередь, когда соединение появилось:
-await GravitySDK.instance.flushQueue();
+// Свой детектор сети? Сообщите SDK, когда соединение появилось:
+GravitySDK.instance.notifyNetworkAvailable();
 
 // Выход из аккаунта по требованию политики данных, общее устройство,
 // смена окружения: удалить все ещё не отправленные события. resetUser() очередь

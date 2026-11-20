@@ -498,7 +498,7 @@ class GravityRepo {
       if (keep && reserved != null) {
         // Already on disk: it stays there even if the queue was switched off
         // meanwhile (disabled only stops sending, it never drops entries).
-        await outbox.release(reserved.id, failure: sent ? error : null, stackTrace: stackTrace);
+        await outbox.release(reserved.id, failure: sent ? error : null, cause: error, stackTrace: stackTrace);
         queued = true;
       } else if (keep && frozen != null && GravitySDK.instance.offlineQueue.enabled) {
         // Built but never reserved (storage refused, or the queue was off at
@@ -508,7 +508,7 @@ class GravityRepo {
         // no longer slip past it.
         final entry = _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime);
         queued = await outbox.reserve(entry, precondition: () => outbox.epoch == epoch);
-        if (queued) await outbox.release(entry.id, failure: sent ? error : null, stackTrace: stackTrace);
+        if (queued) await outbox.release(entry.id, failure: sent ? error : null, cause: error, stackTrace: stackTrace);
       } else if (reserved != null) {
         // A refusal (row 7) of a stored entry goes into the dispatcher's
         // drop summary; that is this failure's report.
