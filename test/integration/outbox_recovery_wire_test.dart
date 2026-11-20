@@ -256,6 +256,25 @@ void main() {
     await waitFor(() async => !GravityRepo.instance.outbox.isDraining && await GravitySDK.instance.pendingDeliveries == 0);
   });
 
+  test('assigning offlineQueue directly after initialize wakes the queue like setOptions', () async {
+    GravitySDK.instance.setOptions(proxyUrl: dead());
+    await GravitySDK.instance.triggerEventNoShow(
+      events: [CustomEvent(type: 'assigned-v1', name: 'assigned')],
+      pageContext: ctx(),
+    );
+    expect(await GravitySDK.instance.pendingDeliveries, 1);
+    await waitFor(() => !GravityRepo.instance.outbox.isDraining);
+
+    GravitySDK.instance.setOptions(proxyUrl: live());
+    GravitySDK.instance.offlineQueue = const OfflineQueueSettings(enabled: false);
+    await settle();
+    expect(events(), isEmpty);
+
+    GravitySDK.instance.offlineQueue = const OfflineQueueSettings();
+    await waitFor(() => events().length == 1, reason: 'enabling the queue by assignment is itself a wake-up signal');
+    await waitFor(() async => !GravityRepo.instance.outbox.isDraining && await GravitySDK.instance.pendingDeliveries == 0);
+  });
+
   test('eventTime is the moment of the call, not the moment the session gate opened', () async {
     final t0 = DateTime.utc(2026, 9, 7, 12);
     holdVisit = Completer<void>();

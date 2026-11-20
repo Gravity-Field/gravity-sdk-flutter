@@ -65,7 +65,16 @@ class GravitySDK {
   Options options = Options();
   String? proxyUrl;
   bool isFetchContentOnTrack = true;
-  OfflineQueueSettings offlineQueue = const OfflineQueueSettings();
+
+  /// Offline `/event` queue settings. Assigning invalid settings throws
+  /// [ArgumentError] and keeps the previous value.
+  OfflineQueueSettings get offlineQueue => _offlineQueue;
+  set offlineQueue(OfflineQueueSettings value) {
+    value.validate();
+    _applyOfflineQueue(value);
+  }
+
+  OfflineQueueSettings _offlineQueue = const OfflineQueueSettings();
 
   /// How long a `/visit` or `/event` response stays worth acting on. Campaigns
   /// from responses that took longer are not resolved (the screen has most
@@ -95,6 +104,7 @@ class GravitySDK {
     GravityContentCallback? gravityContentCallback,
     LogLevel logLevel = LogLevel.info,
   }) async {
+    offlineQueue.validate();
     IdentityVersion.bump();
     this.apiKey = apiKey;
     this.section = section;
@@ -115,6 +125,7 @@ class GravitySDK {
     OfflineQueueSettings? offlineQueue,
     Duration? staleContentTimeout,
   }) {
+    offlineQueue?.validate();
     if (options != null) {
       this.options = options;
     }
@@ -128,17 +139,23 @@ class GravitySDK {
       this.proxyUrl = proxyUrl;
     }
     if (offlineQueue != null) {
-      final wasEnabled = this.offlineQueue.enabled;
-      this.offlineQueue = offlineQueue;
-      // Before initialize() there is nothing to wake: start() looks at the
-      // disk anyway, and touching the repo this early would build Api
-      // before the logger is configured.
-      if (offlineQueue.enabled && !wasEnabled && apiKey.isNotEmpty) {
-        GravityRepo.instance.outbox.onSettingsChanged();
-      }
+      // Already validated above, before any option changed.
+      _applyOfflineQueue(offlineQueue);
     }
     if (staleContentTimeout != null) {
       this.staleContentTimeout = staleContentTimeout;
+    }
+  }
+
+  /// Stores validated [value] and wakes the queue when it was just enabled.
+  void _applyOfflineQueue(OfflineQueueSettings value) {
+    final wasEnabled = _offlineQueue.enabled;
+    _offlineQueue = value;
+    // Before initialize() there is nothing to wake: start() looks at the
+    // disk anyway, and touching the repo this early would build Api
+    // before the logger is configured.
+    if (value.enabled && !wasEnabled && apiKey.isNotEmpty) {
+      GravityRepo.instance.outbox.onSettingsChanged();
     }
   }
 
