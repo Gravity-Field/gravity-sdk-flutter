@@ -99,8 +99,8 @@ class GravityRepo {
   /// and the key captured here goes out explicitly, so a change between that
   /// check and the request cannot send the entry with another key.
   Future<void> sendOutboxEntry(OutboxEntry entry) async {
-    // Queue generation this delivery belongs to; a clearQueue() bumps it and
-    // everything below must stop rather than send what was just dropped.
+    // Queue generation this event delivery belongs to; a clearQueue() bumps
+    // it and the event must stop rather than send what was just dropped.
     final epoch = outbox.epoch;
     final apiKey = GravitySDK.instance.apiKey;
     final namespace = queueNamespace(apiKey, GravitySDK.instance.section);
@@ -126,8 +126,9 @@ class GravityRepo {
               body['campaignId'] is! String) {
             throw const FormatException('Invalid modal impression entry');
           }
+          // A clearQueue() meanwhile does not stop it: WRIMP is not part of
+          // what it drops, and the acknowledgement below must still happen.
           for (final url in urls.cast<String>()) {
-            if (outbox.epoch != epoch) return;
             // Never keep or restore a credential from disk. Recheck before
             // each URL because initialize() can change the key during a send.
             final apiKey = GravitySDK.instance.apiKey;
@@ -139,7 +140,6 @@ class GravityRepo {
             if (fingerprint != _fingerprint(apiKey)) throw const OutboxNamespaceChanged();
             await _api.triggerEventUrl(url, deferred: true, apiKey: apiKey);
           }
-          if (outbox.epoch != epoch) return;
           InAppPresentationGate.instance.acknowledged(
             body['scope'] as String,
             body['campaignId'] as String,
@@ -702,7 +702,6 @@ class GravityRepo {
     VoidCallback? onEnqueued,
   }) async {
     if (urls.isEmpty) return false;
-    final epoch = outbox.epoch;
     triggerEventUrlsObserver?.call(List.unmodifiable(urls));
     return outbox.deliverModal(
       OutboxEntry(
@@ -719,7 +718,6 @@ class GravityRepo {
           'urls': List<String>.of(urls),
         },
       ),
-      precondition: () => outbox.epoch == epoch,
       onEnqueued: onEnqueued,
     );
   }

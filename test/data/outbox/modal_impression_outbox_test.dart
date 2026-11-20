@@ -52,7 +52,8 @@ void main() {
       );
       await dispatcher.flush();
       expect(delivered, isEmpty);
-      expect(await dispatcher.pendingCount, 1);
+      expect(dispatcher.snapshot.where((e) => e.isModalImpression), hasLength(1));
+      expect(await dispatcher.pendingCount, 0, reason: 'WRIMP is not a pending delivery');
       final next = gate.beginRequest('/two', 1);
       expect(
         gate.reserve(
@@ -72,7 +73,7 @@ void main() {
       dispatcher.onRequestSucceeded();
       await dispatcher.flush();
       expect(delivered, [url]);
-      expect(await dispatcher.pendingCount, 0);
+      expect(dispatcher.snapshot.where((e) => e.isModalImpression), isEmpty);
       expect(gate.reserve('section/user', 'campaign', next), isNull);
       expect(
         gate.reserve(

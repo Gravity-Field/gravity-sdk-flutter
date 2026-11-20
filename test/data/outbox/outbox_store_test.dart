@@ -360,7 +360,7 @@ void main() {
     });
     final store = newStore();
     await store.load();
-    await store.clear();
+    await store.clearWhere((_) => true);
 
     expect(await outboxKeys(), isEmpty);
     final prefs = await SharedPreferences.getInstance();
@@ -368,12 +368,82 @@ void main() {
     expect(prefs.getString('gravity_user_id'), 'kept');
   });
 
+  OutboxEntry modal(String id) => OutboxEntry(
+    id: id,
+    kind: OutboxKind.engagement,
+    createdAt: t0,
+    url: 'http://127.0.0.1/engagement?id=$id',
+    body: const {'modalImpression': true},
+  );
+
+  bool notModal(OutboxEntry e) => !e.isModalImpression;
+
+  test('clearWhere removes only the entries the test matches, in memory and on disk', () async {
+    final store = newStore();
+    await store.append(entry('a'), maxEntries: 10);
+    await store.append(modal('wrimp'), maxEntries: 10);
+    await store.append(entry('b', namespace: 'other'), maxEntries: 10);
+
+    await store.clearWhere(notModal);
+
+    expect(store.snapshot().map((e) => e.id), ['wrimp']);
+    expect(await diskIds(), ['wrimp']);
+  });
+
+  test('clearWhere keeps an entry of a newer schema the test would keep', () async {
+    final futureModal = modal('future-wrimp').copyWith(namespace: 'ns');
+    final futureEvent = entry('future-event', namespace: 'ns');
+    SharedPreferences.setMockInitialValues({
+      futureModal.storageKey: jsonEncode({...futureModal.toJson(), 'v': 7}),
+      futureEvent.storageKey: jsonEncode({...futureEvent.toJson(), 'v': 7}),
+      '${Prefs.outboxEntryPrefix}ns:broken': '{not json',
+    });
+    final store = newStore();
+    await store.load();
+
+    await store.clearWhere(notModal);
+
+    expect(await outboxKeys(), {futureModal.storageKey});
+  });
+
+  test('clearWhere keeps the matching part of a legacy queue not migrated yet', () async {
+    final legacyModal = modal('legacy-wrimp').toJson()..['v'] = 1;
+    final legacyEvent = entry('legacy-event').toJson()..['v'] = 1;
+    SharedPreferences.setMockInitialValues(legacyOutboxSeed([legacyEvent, legacyModal, 'garbage']));
+    final store = newStore();
+    await store.load();
+
+    await store.clearWhere(notModal);
+
+    final prefs = await SharedPreferences.getInstance();
+    final legacy = jsonDecode(prefs.getString('gravity_outbox')!) as List;
+    expect(legacy.map((e) => (e as Map)['id']), ['legacy-wrimp']);
+
+    // It still migrates on the next launch, the WRIMP alone.
+    final next = newStore();
+    await next.migrateLegacy('ns');
+    expect(next.snapshot().map((e) => e.id), ['legacy-wrimp']);
+    expect(prefs.containsKey('gravity_outbox'), isFalse);
+  });
+
+  test('clearWhere removes a legacy queue that keeps nothing', () async {
+    final legacyEvent = entry('legacy-event').toJson()..['v'] = 1;
+    SharedPreferences.setMockInitialValues(legacyOutboxSeed([legacyEvent]));
+    final store = newStore();
+    await store.load();
+
+    await store.clearWhere(notModal);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.containsKey('gravity_outbox'), isFalse);
+  });
+
   test('clear removes what it loaded even when the keys cannot be listed', () async {
     final prefs = _FailSecondReadPrefs();
     final store = OutboxStore(prefs: prefs);
     await store.append(entry('a'), maxEntries: 10);
 
-    await expectLater(store.clear(), throwsA(isA<MissingPluginException>()));
+    await expectLater(store.clearWhere((_) => true), throwsA(isA<MissingPluginException>()));
     expect(store.isEmpty, isTrue);
     expect(await outboxKeys(), isEmpty, reason: 'the loaded key is removed despite the failed listing');
   });

@@ -427,44 +427,100 @@ class OutboxStore {
     return dropped ?? const [];
   }
 
-  /// Drops every entry, and with it every queue key on disk: entries it could
-  /// not read, entries of a newer schema and a legacy queue not migrated yet.
-  /// Works even when the queue could not be loaded: an unreadable queue is
-  /// still data the caller asked to remove.
+  /// Drops every entry [test] matches, and with it every matching queue key
+  /// on disk, the ones [load] skipped included: an entry of a newer schema is
+  /// tested as if it were of this one, and a value that cannot be read at all
+  /// is removed. A legacy queue not migrated yet keeps only what [test] does
+  /// not match, so that part still migrates; the key goes once nothing is
+  /// left. Works even when the queue could not be loaded: an unreadable queue
+  /// is still data the caller asked to remove.
   ///
-  /// Throws when the platform refused a removal; the keys it kept are retried
-  /// by [sync].
-  Future<void> clear() async {
+  /// Throws when the platform refused a removal or a write; the keys it kept
+  /// are retried by [sync].
+  Future<void> clearWhere(bool Function(OutboxEntry entry) test) async {
     try {
       await load();
     } catch (_) {
       // Fall through: the keys are listed again below.
     }
     await _serialized(() async {
-      final keys = <String>{..._entries.map((e) => e.storageKey), ..._pendingRemovals};
+      final loaded = {for (final entry in _entries) entry.storageKey};
+      final keys = <String>{..._entries.where(test).map((e) => e.storageKey), ..._pendingRemovals};
       _Failure? failure;
       try {
-        keys.addAll((await _prefs.readOutboxEntries()).keys);
+        for (final MapEntry(:key, :value) in (await _prefs.readOutboxEntries()).entries) {
+          if (loaded.contains(key)) continue;
+          if (_matches(value == null ? null : _decode(value), test)) keys.add(key);
+        }
       } catch (error, stackTrace) {
         // Remove what is known, then tell the caller the rest may remain.
         failure = (error, stackTrace);
       }
-      _entries.clear();
-      _pendingWrites.clear();
+      _entries.removeWhere(test);
       final removal = await _removeAll(keys);
       failure ??= removal;
       try {
-        await _prefs.removeOutbox();
+        await _clearLegacyWhere(test);
       } catch (error, stackTrace) {
         failure ??= (error, stackTrace);
       }
+      if (failure != null) Error.throwWithStackTrace(failure.$1, failure.$2);
+    });
+  }
+
+  /// Whether [test] matches a stored value: one of a newer schema is read as
+  /// if it were of this one; one that cannot be read matches.
+  static bool _matches(Map<String, dynamic>? json, bool Function(OutboxEntry entry) test) {
+    if (json == null) return true;
+    final entry = OutboxEntry.fromJson(
+      OutboxEntry.isFutureVersion(json) ? {...json, 'v': OutboxEntry.schemaVersion} : json,
+    );
+    return entry == null || test(entry);
+  }
+
+  /// [clearWhere] for the legacy queue. Entries its migration already moved
+  /// are not kept: they live under their own keys, or were delivered. The
+  /// rest is written back with the migration's progress carried over to the
+  /// new value, so a later migration puts it where this one would have.
+  Future<void> _clearLegacyWhere(bool Function(OutboxEntry entry) test) async {
+    final raw = await _prefs.getOutbox();
+    if (raw == null) return;
+    List<Object?> items = const [];
+    if (raw is String) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) items = decoded;
+      } on FormatException {
+        // Nothing readable to keep.
+      }
+    }
+    final marker = raw is String ? _MigrationMarker.parse(await _prefs.getOutboxMigration()) : null;
+    final hash = raw is String ? sha256.convert(utf8.encode(raw)).toString() : null;
+    final moved = marker != null && marker.hash == hash ? marker.moved : const <String>{};
+    final kept = [
+      for (final item in items)
+        if (item is Map<String, dynamic> && !moved.contains(item['id']) && !_matches(item, test)) item,
+    ];
+    if (kept.isEmpty) {
+      await _prefs.removeOutbox();
       try {
         await _prefs.removeOutboxMigration();
       } catch (_) {
         // Harmless when left: it only matches the legacy value just removed.
       }
-      if (failure != null) Error.throwWithStackTrace(failure.$1, failure.$2);
-    });
+      return;
+    }
+    if (kept.length == items.length) return;
+    final rewritten = jsonEncode(kept);
+    await _prefs.setOutbox(rewritten);
+    if (marker == null || marker.hash != hash) return;
+    try {
+      await _prefs.setOutboxMigration(
+        _MigrationMarker(sha256.convert(utf8.encode(rewritten)).toString(), marker.base, moved, done: false).encode(),
+      );
+    } catch (_) {
+      // Without it the kept entries migrate after everything queued by then.
+    }
   }
 
   /// Re-writes entries and retries removals an earlier failure left behind,

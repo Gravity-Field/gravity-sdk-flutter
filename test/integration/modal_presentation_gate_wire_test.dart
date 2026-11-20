@@ -214,7 +214,8 @@ void main() {
       );
       Navigator.of(host).pop();
       await tester.pumpAndSettle();
-      expect(await tester.runAsync(() => sdk.pendingDeliveries), 1);
+      expect(GravityRepo.instance.outbox.snapshot.where((e) => e.isModalImpression), hasLength(1));
+      expect(await tester.runAsync(() => sdk.pendingDeliveries), 0, reason: 'WRIMP is not a pending delivery');
       await driveRequest(() => sdk.trackView(context: host, pageContext: page));
       await tester.pumpAndSettle();
       expect(find.byType(ModalContent), findsNothing);
@@ -283,7 +284,14 @@ void main() {
       );
       expect(chooseCount, 2);
       await tester.pumpWidget(const SizedBox());
-      await driveRequest(() => GravityRepo.instance.outbox.clear());
+      // clearQueue() no longer stops a WRIMP send: let the last one finish
+      // before the test ends, or its request outlives the test's clock.
+      for (var i = 0; i < 300; i++) {
+        if (GravityRepo.instance.outbox.isIdle) break;
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      }
+      await driveRequest(() => GravityRepo.instance.outbox.clearAllForTests());
       await tester.pump(const Duration(seconds: 30));
     },
   );

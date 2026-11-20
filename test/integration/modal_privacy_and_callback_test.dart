@@ -46,7 +46,7 @@ void main() {
   });
 
   setUp(() async {
-    await repo.outbox.clear();
+    await repo.outbox.clearAllForTests();
     requests.clear();
     status = 503;
     holdResponse = null;
@@ -77,7 +77,7 @@ void main() {
     }
     await repo.outbox.flush();
     repo.outbox.didChangeAppLifecycleState(AppLifecycleState.paused);
-    await repo.outbox.clear();
+    await repo.outbox.clearAllForTests();
     sdk.gravityEventCallback = null;
     await server.close(force: true);
   });

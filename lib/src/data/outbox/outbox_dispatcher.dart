@@ -145,9 +145,11 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// Entries the online path is sending right now; drains step over them.
   final Set<String> _inFlight = {};
 
-  /// Bumped by [clear]. Work that began under an older epoch (a send on the
-  /// wire, an event waiting for its session) belongs to a queue that no
-  /// longer exists and must neither re-queue itself nor leave a pause behind.
+  /// Bumped by [clear]. Event work that began under an older epoch (a send
+  /// on the wire, an event waiting for its session) belongs to a queue that
+  /// no longer exists and must neither re-queue itself nor leave a pause
+  /// behind. Modal WRIMP is not part of what [clear] drops, so its paths
+  /// never read it.
   int _epoch = 0;
 
   int get epoch => _epoch;
@@ -162,6 +164,10 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   @visibleForTesting
   bool get isDraining => _draining != null;
+
+  /// No drain running and no online send in progress.
+  @visibleForTesting
+  bool get isIdle => _draining == null && _inFlight.isEmpty;
 
   Future<void> start() async {
     if (_started) return;
@@ -199,13 +205,14 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// The first modal attempt uses the existing reserve/complete online path,
   /// independent of an older request's backoff. On failed persistence it still
   /// makes one best-effort send, with the same immutable URL/user context.
+  /// A [clear] meanwhile changes nothing: the WRIMP is not part of the queue
+  /// it drops.
   Future<bool> deliverModal(
     OutboxEntry entry, {
     bool Function()? precondition,
     void Function()? onEnqueued,
   }) async {
     assert(entry.isModalImpression);
-    final epoch = _epoch;
     final persisted = await reserve(entry, precondition: precondition);
     // Appearance is independent of HTTP latency, rejection or retry. Notify
     // after the durable write (or its best-effort failure), before sending.
@@ -214,16 +221,16 @@ class OutboxDispatcher with WidgetsBindingObserver {
     } catch (error, stackTrace) {
       _reportStoreError('modalCallback', error, stackTrace);
     }
-    if (_epoch != epoch || (precondition != null && !precondition())) {
+    if (precondition != null && !precondition()) {
       _inFlight.remove(entry.id);
       return false;
     }
     try {
       await _sender(entry);
-      if (_epoch == epoch && persisted) await complete(entry.id);
+      if (persisted) await complete(entry.id);
       return true;
     } catch (error, stackTrace) {
-      if (_epoch != epoch || error is OutboxNamespaceChanged) {
+      if (error is OutboxNamespaceChanged) {
         _inFlight.remove(entry.id);
         return persisted;
       }
@@ -432,11 +439,15 @@ class OutboxDispatcher with WidgetsBindingObserver {
     await (_draining ?? Future<void>.value());
   }
 
-  /// Drops every queued entry, including one the online path is sending
-  /// right now (its completion then finds nothing to remove) and one a
-  /// drain has on the wire (it is not re-queued on failure). Cancels the
-  /// backoff pause: there is nothing left to retry. Works while the queue is
-  /// disabled.
+  /// Drops every queued event of every namespace, including one the online
+  /// path is sending right now (its completion then finds nothing to remove)
+  /// and one a drain has on the wire (it is not re-queued on failure).
+  /// Cancels the backoff pause: there is nothing left to retry. Works while
+  /// the queue is disabled.
+  ///
+  /// Modal WRIMP stays, with its own retry: it is what keeps the campaign
+  /// from being shown again until the server confirms the impression (or for
+  /// 24 hours), not a queued event.
   ///
   /// Throws when storage refused the write: the caller asked for the data to
   /// be gone and must not be told it is when the disk still has it.
@@ -445,14 +456,11 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// online path still owns while the clear waits behind an earlier write.
   Future<void> clear() async {
     _epoch++;
-    _modalRetryOverrides.clear();
-    _modalTimer?.cancel();
-    _modalTimer = null;
     _resetBackoff();
     try {
-      await _store.clear();
-      // A WRIMP failure that finished while the clear waited for storage may
-      // have armed a retry timer for an entry that is gone now.
+      await _store.clearWhere((entry) => !entry.isModalImpression);
+      // The WRIMP left may have finished a send while the clear waited for
+      // storage; its retry timer follows what is on disk now.
       _armModalTimer();
       _log('cleared, pending ${_store.length}');
     } catch (error, stackTrace) {
@@ -461,13 +469,27 @@ class OutboxDispatcher with WidgetsBindingObserver {
     }
   }
 
-  /// Entries of the current namespace on disk, including those the online
-  /// path is sending right now.
+  /// [clear], modal WRIMP included: a test's clean slate.
+  @visibleForTesting
+  Future<void> clearAllForTests() async {
+    _epoch++;
+    _modalRetryOverrides.clear();
+    _modalTimer?.cancel();
+    _modalTimer = null;
+    _resetBackoff();
+    await _store.clearWhere((_) => true);
+    _armModalTimer();
+  }
+
+  /// Events of the current namespace on disk, including those the online
+  /// path is sending right now. Modal WRIMP is not counted: [clear] does not
+  /// drop it either.
   Future<int> get pendingCount async {
     try {
       await _store.load();
       _reportUnreadable();
-      return _store.snapshot().where(_currentFilter()).length;
+      final isCurrent = _currentFilter();
+      return _store.snapshot().where((entry) => !entry.isModalImpression && isCurrent(entry)).length;
     } catch (error, stackTrace) {
       _reportStoreError('pendingCount', error, stackTrace);
       return 0;
@@ -604,9 +626,10 @@ class OutboxDispatcher with WidgetsBindingObserver {
         try {
           await _sender(entry);
         } catch (error, stackTrace) {
-          // The queue was cleared while this was on the wire: nothing to
-          // retry, and no pause for whatever gets queued next.
-          if (epoch != _epoch) return;
+          // The queue was cleared while this event was on the wire: nothing
+          // to retry, and no pause for whatever gets queued next. A WRIMP
+          // outlives the clear.
+          if (epoch != _epoch && !entry.isModalImpression) return;
           // Not this queue's entry any more: no attempt, no pause, no drop.
           if (error is OutboxNamespaceChanged) return;
           if (error is OutboxIdentityPersistenceFailure) {
@@ -646,7 +669,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
         }
 
         phase = 'after_delivery';
-        if (epoch != _epoch) return;
+        if (epoch != _epoch && !entry.isModalImpression) return;
         await _store.removeById(entry.id);
         if (!entry.isModalImpression) _backoffLevel = 0;
         _log('delivered ${entry.kind.name} ${entry.id}, pending ${_store.length}');

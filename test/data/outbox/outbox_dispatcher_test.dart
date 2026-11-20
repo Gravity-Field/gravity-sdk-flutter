@@ -738,6 +738,120 @@ void main() {
       expect(sent, isEmpty);
     });
 
+    OutboxEntry modal(String id, {DateTime? retryAt}) => OutboxEntry(
+      id: id,
+      kind: OutboxKind.engagement,
+      createdAt: t0,
+      url: 'http://127.0.0.1/engagement?id=$id',
+      body: {
+        'modalImpression': true,
+        'retryAt': ?retryAt?.toIso8601String(),
+      },
+    );
+
+    test('keeps modal WRIMP and its retry timer', () async {
+      await store.load();
+      await store.append(modal('wrimp', retryAt: t0.add(const Duration(minutes: 5))), maxEntries: 10);
+      final d = dispatcher();
+      await d.start();
+      failures.add(dio(DioExceptionType.connectionError));
+      await d.enqueue(entry('a'));
+      await settle();
+      expect(await d.pendingCount, 1, reason: 'the WRIMP is not a pending delivery');
+
+      await d.clear();
+
+      expect(store.snapshot().map((e) => e.id), ['wrimp']);
+      expect((await disk()).map((e) => e['id']), ['wrimp']);
+      expect(await d.pendingCount, 0);
+      expect(
+        timers.where((t) => t.isActive && t.delay == const Duration(minutes: 5)),
+        isNotEmpty,
+        reason: 'the WRIMP keeps its own retry',
+      );
+      Clock.now = () => t0.add(const Duration(minutes: 5));
+      timers.lastWhere((t) => t.isActive && t.delay == const Duration(minutes: 5)).fire();
+      await settle();
+      expect(sent, ['wrimp'], reason: 'the cleared event is gone, the WRIMP still goes out');
+      expect(store.isEmpty, isTrue);
+    });
+
+    test('clears ordinary entries of every namespace', () async {
+      await store.load();
+      await store.append(entry('here'), maxEntries: 10);
+      await store.append(
+        OutboxEntry(id: 'there', kind: OutboxKind.event, createdAt: t0, body: {'id': 'there'}, namespace: 'other'),
+        maxEntries: 10,
+      );
+      final d = OutboxDispatcher(store: store, sender: sender, settings: () => settings, namespace: () => 'current');
+      await d.clear();
+      expect(await disk(), isEmpty);
+    });
+
+    test('a WRIMP send the clear lands in still completes', () async {
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final d = OutboxDispatcher(
+        store: store,
+        sender: (e) async {
+          entered.complete();
+          await release.future;
+          sent.add(e.id);
+        },
+        settings: () => settings,
+      );
+      await d.start();
+      final delivery = d.deliverModal(modal('wrimp'));
+      await entered.future;
+
+      await d.clear();
+      expect(store.snapshot().map((e) => e.id), ['wrimp']);
+      release.complete();
+
+      expect(await delivery, isTrue);
+      expect(sent, ['wrimp']);
+      expect(store.isEmpty, isTrue, reason: 'the delivered WRIMP is removed after the clear');
+    });
+
+    test('a failed WRIMP send the clear lands in schedules its retry', () async {
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final d = OutboxDispatcher(
+        store: store,
+        sender: (e) async {
+          entered.complete();
+          await release.future;
+          throw dio(DioExceptionType.connectionError);
+        },
+        settings: () => settings,
+      );
+      await d.start();
+      final delivery = d.deliverModal(modal('wrimp'));
+      await entered.future;
+
+      await d.clear();
+      release.complete();
+
+      expect(await delivery, isTrue);
+      expect(store.snapshot().single.modalRetryAt, isNotNull);
+      expect(store.snapshot().single.attempts, 1);
+      expect(timers.where((t) => t.isActive), isNotEmpty, reason: 'its own retry is armed');
+    });
+
+    test('clearAllForTests removes WRIMP too', () async {
+      await store.load();
+      await store.append(modal('wrimp', retryAt: t0.add(const Duration(minutes: 5))), maxEntries: 10);
+      await store.append(entry('a'), maxEntries: 10);
+      final d = dispatcher();
+      await d.start();
+
+      await d.clearAllForTests();
+
+      expect(store.isEmpty, isTrue);
+      expect(await disk(), isEmpty);
+      expect(timers.where((t) => t.isActive), isEmpty);
+    });
+
     test('a drain failing after the clear neither re-queues nor inherits a pause', () async {
       final entered = Completer<void>();
       final release = Completer<void>();

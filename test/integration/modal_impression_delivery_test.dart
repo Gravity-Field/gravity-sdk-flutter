@@ -46,7 +46,7 @@ void main() {
       final repo = GravityRepo.instance;
       addTearDown(() async {
         repo.outbox.didChangeAppLifecycleState(AppLifecycleState.paused);
-        await repo.outbox.clear();
+        await repo.outbox.clearAllForTests();
         await server.close(force: true);
       });
       sdk.setOptions(offlineQueue: const OfflineQueueSettings(enabled: false));
@@ -83,7 +83,7 @@ void main() {
       expect(sawPersistedBeforeSend, isTrue);
       expect(requests.length, greaterThanOrEqualTo(6));
       expect(repo.hasPendingImpression(scope, 'campaign'), isTrue);
-      expect(await sdk.pendingDeliveries, 1);
+      expect(await sdk.pendingDeliveries, 0, reason: 'WRIMP is not a pending delivery');
       final originalNow = Clock.now;
       Clock.now = () => originalNow().add(const Duration(hours: 23));
       expect(

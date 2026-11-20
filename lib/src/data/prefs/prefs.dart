@@ -188,6 +188,14 @@ class Prefs {
     return prefs.get(_keyOutbox);
   }
 
+  /// Replaces the legacy queue with [json] (what a clear left of it, still
+  /// waiting for its migration); throws when the platform refused.
+  Future<void> setOutbox(String json) async {
+    if (!await _setStringValue(_keyOutbox, json)) {
+      throw StateError('SharedPreferences rejected the legacy outbox write');
+    }
+  }
+
   /// Removes the legacy queue; throws when the platform refused.
   Future<void> removeOutbox() async {
     if (!await _removeValue(_keyOutbox)) throw StateError('SharedPreferences rejected the legacy outbox removal');

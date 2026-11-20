@@ -180,16 +180,18 @@ class GravitySDK {
     return GravityRepo.instance.outbox.flush();
   }
 
-  /// Number of requests waiting in the offline queue.
+  /// Number of events of the current api key and section waiting in the
+  /// offline queue. A modal WRIMP waiting for delivery is not counted: it is
+  /// not part of what [clearQueue] drops.
   Future<int> get pendingDeliveries {
     _checkIsInitialized();
     return GravityRepo.instance.outbox.pendingCount;
   }
 
-  /// Drops every request waiting in the offline queue, for good. Meant for
-  /// cases where the queued data must not stay on the device or must not be
-  /// delivered later (a privacy-driven sign-out, a shared device, a switch
-  /// of environment). [resetUser] does not do this: events that happened
+  /// Drops every event waiting in the offline queue, for good, whatever api
+  /// key and section it was queued under. Meant for cases where the queued
+  /// data must not stay on the device or must not be delivered later (a
+  /// privacy-driven sign-out, a shared device, a switch of environment). [resetUser] does not do this: events that happened
   /// before a sign-out are still delivered for the user who raised them.
   ///
   /// Works while [offlineQueue] is disabled. Throws when storage refused to
@@ -197,6 +199,10 @@ class GravitySDK {
   /// before [initialize]. A request already on the wire finishes on its own
   /// and is not re-queued; an event still waiting for its session is
   /// dropped without being sent.
+  ///
+  /// A modal WRIMP waiting for delivery stays, with its own retry: it keeps
+  /// the campaign from being shown again until the server confirms the
+  /// impression or 24 hours pass.
   Future<void> clearQueue() {
     _checkIsInitialized();
     return GravityRepo.instance.outbox.clear();

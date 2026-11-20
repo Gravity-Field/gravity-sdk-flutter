@@ -246,7 +246,8 @@ void main() {
       );
       await tester.fling(find.text('Window'), const Offset(0, -100), 1000);
       await tester.pumpAndSettle();
-      expect(await tester.runAsync(() => sdk.pendingDeliveries), 1);
+      expect(GravityRepo.instance.outbox.snapshot.where((e) => e.isModalImpression), hasLength(1));
+      expect(await tester.runAsync(() => sdk.pendingDeliveries), 0, reason: 'WRIMP is not a pending delivery');
       await driveRequest(() => sdk.trackView(context: host, pageContext: page));
       await tester.pumpAndSettle();
       expect(find.text('Window'), findsNothing);
@@ -299,7 +300,7 @@ void main() {
       );
       expect(chooseCount, 2);
       await tester.pumpWidget(const SizedBox());
-      await driveRequest(() => GravityRepo.instance.outbox.clear());
+      await _clearOutbox(tester);
       await tester.pump(const Duration(seconds: 30));
     },
   );
@@ -362,7 +363,7 @@ void main() {
       final impressions = lifecycle.whereType<ContentImpressionEvent>().length;
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 31));
-      await _driveFuture(tester, repo.outbox.clear);
+      await _clearOutbox(tester);
       expect({
         'instancesBeforeWrimp': instancesBeforeWrimp,
         'choosesBeforeWrimp': choosesBeforeWrimp,
@@ -478,7 +479,7 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 31));
-    await tester.runAsync(() => GravityRepo.instance.outbox.clear());
+    await tester.runAsync(() => GravityRepo.instance.outbox.clearAllForTests());
   });
   testWidgets('visible snackbar open_step to modal queues one WRIMP per opening', (tester) async {
     stepFlow = true;
@@ -513,7 +514,7 @@ void main() {
       return const Scaffold();
     })));
     final repo = GravityRepo.instance;
-    await tester.runAsync(() => repo.outbox.clear());
+    await tester.runAsync(() => repo.outbox.clearAllForTests());
     await tester.runAsync(() => GravitySDK.instance.trackView(context: host, pageContext: page));
     await tester.pump();
     await tester.pump();
@@ -532,7 +533,7 @@ void main() {
     final queuedCount = queued.length;
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 31));
-    await _driveFuture(tester, repo.outbox.clear);
+    await _clearOutbox(tester);
     expect(queuedCount, 1, reason: 'one WRIMP queued across snackbar and modal step');
   });
 
@@ -601,9 +602,11 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         await _driveFuture(tester, repo.outbox.load);
         if (queued.isNotEmpty) {
-          while (await tester.runAsync(() => repo.outbox.pendingCount) != 0) {
+          // WRIMP is not a pending delivery: wait for it to leave the queue.
+          for (var i = 0; repo.outbox.snapshot.any((e) => e.isModalImpression); i++) {
+            if (i > 2000) fail('WRIMP still queued: ${repo.outbox.snapshot.map((e) => e.toJson()).toList()}');
             await tester.pump(const Duration(milliseconds: 1));
-            await tester.runAsync(() => Future<void>(() {}));
+            await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1)));
           }
         }
         final changesUser = action.startsWith('setUser') || action.startsWith('reset') || action.startsWith('restore');
@@ -613,7 +616,7 @@ void main() {
         await tester.pumpAndSettle();
         final closes = lifecycle.whereType<ContentCloseEvent>().length;
         await tester.pumpWidget(const SizedBox());
-        await _driveFuture(tester, repo.outbox.clear);
+        await _clearOutbox(tester);
         expect(impressions, changesUser ? 0 : 1, reason: 'a screen/lock change must not suppress an attached opening; a user change must');
         expect(wrimps, changesUser ? 0 : 1, reason: 'one durable WRIMP for the still-valid shown user');
         expect(closes, changesUser ? 0 : 1, reason: 'no close callback without its impression');
@@ -625,7 +628,6 @@ void main() {
     for (final change in ['setUser', 'reset', 'restore']) {
       testWidgets('user change during snackbar visibility ($change, $template) suppresses WRIMP', (tester) async {
         final sdk = GravitySDK.instance;
-        final repo = GravityRepo.instance;
         stepFlow = false;
         chooseTemplate = template;
         trackingStatus = 200;
@@ -674,7 +676,7 @@ void main() {
         if (probe != null) gate.cancel(probe);
         await tester.pumpWidget(const SizedBox());
         await tester.pump(const Duration(seconds: 31));
-        await _driveFuture(tester, repo.outbox.clear);
+        await _clearOutbox(tester);
         expect(queuedAfterChange, 0, reason: 'old-user snackbar must never enqueue WRIMP');
         expect(oldReservationReleased, isTrue, reason: 'old-user unshown reservation is invalidated');
       });
@@ -701,4 +703,15 @@ Future<void> _driveFuture(WidgetTester tester, Future<void> Function() action) a
     await tester.runAsync(() => Future<void>(() {}));
   }
   if (failure != null) Error.throwWithStackTrace(failure!, stack!);
+}
+
+/// Empties the queue, WRIMP included, once nothing is on the wire: a clear
+/// does not stop a WRIMP send, and a request left running would outlive the
+/// test's clock.
+Future<void> _clearOutbox(WidgetTester tester) async {
+  for (var i = 0; i < 300 && !GravityRepo.instance.outbox.isIdle; i++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+  }
+  await _driveFuture(tester, GravityRepo.instance.outbox.clearAllForTests);
 }
