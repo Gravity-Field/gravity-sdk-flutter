@@ -1,4 +1,5 @@
 import 'package:gravity_sdk/src/data/prefs/prefs.dart';
+import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/time_format.dart';
 
 enum OutboxKind { event, engagement, visit }
@@ -81,8 +82,45 @@ class OutboxEntry {
 
   Duration effectiveMaxAge(Duration configured) => isModalImpression ? modalDeliveryMaxAge : configured;
 
-  bool isExpired(Duration maxAge, DateTime now) =>
-      isModalImpression ? now.difference(createdAt) >= effectiveMaxAge(maxAge) : now.difference(createdAt) > maxAge;
+  /// How long ago the entry was created, as of [now]. A creation time taken
+  /// before the device clock was set says nothing about the age: once the
+  /// clock is set, such an entry counts as just created until [restampedAt]
+  /// gives it a real time.
+  Duration ageAt(DateTime now) =>
+      isPlausibleWallClock(now) && !isPlausibleWallClock(createdAt) ? Duration.zero : now.difference(createdAt);
+
+  bool isExpired(Duration maxAge, DateTime now) {
+    final age = ageAt(now);
+    return isModalImpression ? age >= effectiveMaxAge(maxAge) : age > maxAge;
+  }
+
+  /// This entry with its times made sense of at [now], or null when they
+  /// need no change. Nothing changes while the device clock is not set
+  /// ([isPlausibleWallClock]): its [now] is no time to stamp. Once it is, a
+  /// creation time in the future (row 23) or from before the clock was set
+  /// becomes [now], so the entry expires a full lifetime after it was first
+  /// seen with a set clock; a [firstServerErrorAt] from before the clock was
+  /// set is forgotten, so the retry budget starts at the next counted failure.
+  OutboxEntry? restampedAt(DateTime now) {
+    if (!isPlausibleWallClock(now)) return null;
+    final restamp = createdAt.isAfter(now) || !isPlausibleWallClock(createdAt);
+    final first = firstServerErrorAt;
+    final forgetFirst = first != null && !isPlausibleWallClock(first);
+    if (!restamp && !forgetFirst) return null;
+    return OutboxEntry(
+      id: id,
+      kind: kind,
+      createdAt: restamp ? now.toUtc() : createdAt,
+      attempts: attempts,
+      body: body,
+      url: url,
+      anonymousGeneration: anonymousGeneration,
+      eventLifetime: eventLifetime,
+      namespace: namespace,
+      sequence: sequence,
+      firstServerErrorAt: forgetFirst ? null : first,
+    );
+  }
 
   OutboxEntry copyWith({
     int? attempts,

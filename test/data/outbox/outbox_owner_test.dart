@@ -420,6 +420,25 @@ void main() {
       expect(sent, ['tried']);
     });
 
+    test('row 24: an entry another engine stamped before the clock was set goes out after the grace', () async {
+      final synced = DateTime.utc(2026, 11, 21, 12);
+      now = synced;
+      final sent = <String>[];
+      final a = dispatcher(Prefs.forTesting(), owner(), sent);
+      await a.start();
+      await writeAsAnotherEngine(entry('early').copyWith(createdAt: DateTime.utc(1970, 1, 1, 0, 5)));
+
+      expect(await owner().acquire(), isFalse);
+      await waitFor(() => timers.any((t) => t.isActive && t.delay == OutboxDispatcher.peerSendGrace));
+      expect(sent, isEmpty, reason: 'the other engine may still be sending it online');
+
+      now = synced.add(OutboxDispatcher.peerSendGrace);
+      fireTimers();
+      await waitFor(() => sent.isNotEmpty);
+
+      expect(sent, ['early']);
+    });
+
     test('row 24: the owner sees entries written by another engine', () async {
       final sent = <String>[];
       final a = dispatcher(Prefs.forTesting(), owner(), sent);
@@ -594,6 +613,30 @@ void main() {
       expect(store.snapshot().map((e) => e.id), ['kept', 'new']);
       expect(store.isForeign('new'), isTrue);
       expect(store.isForeign('kept'), isFalse);
+    });
+
+    test('an entry stamped before the device clock was set is restamped once, on disk, and expires', () async {
+      final unset = DateTime.utc(1970, 1, 1, 0, 5);
+      final synced = DateTime.utc(2026, 11, 21, 12);
+      final early = entry('early').copyWith(createdAt: unset);
+      now = unset;
+      final store = OutboxStore(prefs: Prefs.forTesting());
+      await store.append(early, maxEntries: 500);
+
+      // Every drain of an owner with peers refreshes before it prunes.
+      now = synced;
+      await store.refresh();
+      expect(await store.pruneExpired(maxAge: const Duration(days: 7), now: now), isEmpty);
+      expect(store.snapshot().single.createdAt, synced);
+      final disk = (await SharedPreferencesStorePlatform.instance.getAll())['flutter.${early.storageKey}'];
+      expect((jsonDecode(disk! as String) as Map)['createdAt'], '2026-11-21T12:00:00.000Z');
+
+      now = synced.add(const Duration(days: 8));
+      await store.refresh();
+      expect(store.snapshot().single.createdAt, synced, reason: 'not moved by every refresh');
+      final expired = await store.pruneExpired(maxAge: const Duration(days: 7), now: now);
+      expect(expired.map((e) => e.id), ['early']);
+      expect(store.isEmpty, isTrue);
     });
 
     test('a removal still pending is not brought back', () async {

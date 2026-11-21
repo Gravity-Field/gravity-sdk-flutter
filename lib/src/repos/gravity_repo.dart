@@ -754,7 +754,7 @@ class GravityRepo {
         entry.isModalImpression &&
         entry.body?['scope'] == scope &&
         entry.body?['campaignId'] == campaignId &&
-        Clock.now().difference(entry.createdAt) < InAppPresentationGate.pendingDeliveryProtection,
+        entry.ageAt(Clock.now()) < InAppPresentationGate.pendingDeliveryProtection,
   );
 
   Future<bool> queueModalImpression({

@@ -178,6 +178,21 @@ void main() {
     expect(repo().hasPendingImpression(scope(), 'campaign'), isFalse);
   });
 
+  test('a WRIMP stamped before the device clock was set keeps its protection once the clock is synced', () async {
+    // A device without a clock battery boots at 1970 until the network sets it.
+    Clock.now = () => DateTime.utc(1970, 1, 1, 0, 5);
+    expect(await queueWrimp(dead()), isTrue);
+    expect(repo().hasPendingImpression(scope(), 'campaign'), isTrue);
+
+    Clock.now = () => DateTime.utc(2026, 11, 21, 12);
+
+    expect(
+      repo().hasPendingImpression(scope(), 'campaign'),
+      isTrue,
+      reason: 'its 1970 stamp says nothing about its age',
+    );
+  });
+
   test('row 13: clearQueue keeps the WRIMP retry going', () async {
     engagementStatus = 503;
     expect(await queueWrimp(live()), isTrue);

@@ -62,8 +62,10 @@ class OutboxStore {
   ///
   /// An entry that cannot be read is skipped, counted for
   /// [reportUnreadable] and its key removed (best effort); an entry of a newer
-  /// schema is skipped but stays on disk for that SDK version. An entry
-  /// created in the future is treated as created now, on disk too.
+  /// schema is skipped but stays on disk for that SDK version. Entry times
+  /// are made sense of ([OutboxEntry.restampedAt]), on disk too: an entry
+  /// created in the future, or before the device clock was set, is treated
+  /// as created now, but only once the clock is set.
   Future<void> load() {
     return _loading ??= _loadFromDisk();
   }
@@ -97,8 +99,9 @@ class OutboxStore {
         unreadable.add(key);
         continue;
       }
-      if (entry.createdAt.isAfter(now)) {
-        entry = entry.copyWith(createdAt: now);
+      final restamped = entry.restampedAt(now);
+      if (restamped != null) {
+        entry = restamped;
         clamped.add(entry);
       }
       _raiseHighWater(entry.sequence);
@@ -161,7 +164,7 @@ class OutboxStore {
     await _serialized(() async {
       final stored = await _prefs.readOutboxEntriesFromPlatform();
       if (stored == null) return;
-      final now = Clock.now();
+      final inMemory = {for (final entry in _entries) entry.storageKey: entry};
       final onDisk = <String, OutboxEntry>{};
       for (final MapEntry(:key, :value) in stored.entries) {
         if (_pendingRemovals.contains(key) || _refused.contains(key)) continue;
@@ -174,7 +177,26 @@ class OutboxStore {
         }
         var entry = OutboxEntry.fromJson(json);
         if (entry == null || entry.storageKey != key) continue;
-        if (entry.createdAt.isAfter(now)) entry = entry.copyWith(createdAt: now);
+        // Entry times are made sense of only by [load] and [pruneExpired],
+        // which write the result: a restamp here would stay in memory, keep
+        // [pruneExpired] from writing it and move again on every refresh.
+        // A time memory already made sense of is kept until the disk has it.
+        final held = inMemory[key];
+        if (held != null && isPlausibleWallClock(held.createdAt) && !isPlausibleWallClock(entry.createdAt)) {
+          entry = OutboxEntry(
+            id: entry.id,
+            kind: entry.kind,
+            createdAt: held.createdAt,
+            attempts: entry.attempts,
+            body: entry.body,
+            url: entry.url,
+            anonymousGeneration: entry.anonymousGeneration,
+            eventLifetime: entry.eventLifetime,
+            namespace: entry.namespace,
+            sequence: entry.sequence,
+            firstServerErrorAt: _plausibleOrNull(entry.firstServerErrorAt) ?? held.firstServerErrorAt,
+          );
+        }
         _raiseHighWater(entry.sequence);
         onDisk[key] = entry;
       }
@@ -199,6 +221,8 @@ class OutboxStore {
       _foreign.retainWhere(ids.contains);
     });
   }
+
+  static DateTime? _plausibleOrNull(DateTime? time) => time != null && isPlausibleWallClock(time) ? time : null;
 
   /// Whether [refresh] brought the entry with [id] in from another engine.
   bool isForeign(String id) => _foreign.contains(id);
@@ -281,7 +305,7 @@ class OutboxStore {
           continue;
         }
         var entry = parsed.copyWith(namespace: namespace, sequence: base + index + 1);
-        if (entry.createdAt.isAfter(now)) entry = entry.copyWith(createdAt: now);
+        entry = entry.restampedAt(now) ?? entry;
         pending.add(entry);
       }
       _lost += lost;
@@ -498,9 +522,27 @@ class OutboxStore {
   }
 
   /// Drops entries whose [OutboxEntry.createdAt] is older than [maxAge]
-  /// relative to [now] and returns them.
+  /// relative to [now] and returns them. First makes sense of entry times
+  /// at [now] ([OutboxEntry.restampedAt]): the device clock may have been
+  /// set since the queue was loaded, and an entry stamped before then must
+  /// not expire by that stamp. A restamp the platform refuses to write stays
+  /// in memory for [sync]; the prune goes on.
   Future<List<OutboxEntry>> pruneExpired({required Duration maxAge, required DateTime now}) async {
     await load();
+    try {
+      await _transaction(() {
+        final restamped = <OutboxEntry>[];
+        for (final (index, entry) in _entries.indexed) {
+          final updated = entry.restampedAt(now);
+          if (updated == null) continue;
+          _entries[index] = updated;
+          restamped.add(updated);
+        }
+        return restamped.isEmpty ? null : _Change(true, writes: restamped);
+      });
+    } catch (_) {
+      // Memory is ahead of the disk; [sync] writes it again.
+    }
     final dropped = await _transaction(() {
       final dropped = _entries.where((e) => e.isExpired(maxAge, now)).toList();
       if (dropped.isEmpty) return null;

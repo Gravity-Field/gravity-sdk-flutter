@@ -1196,14 +1196,25 @@ class OutboxDispatcher with WidgetsBindingObserver {
     // would be replaced by the stale snapshot.
     final current = _storedEntry(entry.id) ?? entry;
     final first = current.firstServerErrorAt;
-    final updated = current.copyWith(
-      attempts: current.attempts + 1,
-      // A first failure in the future (the clock moved back) is clamped to
-      // now, like a creation time: the budget must not wait for that date.
-      firstServerErrorAt: first == null || first.isAfter(now) ? now : first,
-    );
+    // A device clock not set yet (1970 or 2000 until the network sets it) is
+    // no time to start the budget from, nor to clamp to; the first failure
+    // counted with a set clock starts it. Once set, a first failure in the
+    // future (the clock moved back) is clamped to now, like a creation time:
+    // the budget must not wait for that date. One from before the clock was
+    // set is no start either.
+    final DateTime? firstFailure;
+    if (!isPlausibleWallClock(now)) {
+      firstFailure = first;
+    } else if (first == null || first.isAfter(now) || !isPlausibleWallClock(first)) {
+      firstFailure = now;
+    } else {
+      firstFailure = first;
+    }
+    final updated = current.copyWith(attempts: current.attempts + 1, firstServerErrorAt: firstFailure);
     if (updated.attempts >= retryBudgetAttempts &&
-        now.difference(updated.firstServerErrorAt!) >= retryBudgetAge) {
+        firstFailure != null &&
+        isPlausibleWallClock(now) &&
+        now.difference(firstFailure) >= retryBudgetAge) {
       _dropped(updated);
       drops.add('retry budget', updated, error: error, stackTrace: stackTrace);
       await _store.removeById(entry.id, reason: 'retry budget');
