@@ -207,6 +207,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _lastPeerRefresh = now;
     try {
       await _store.refresh();
+      _forgetMissingMarks();
     } catch (error, stackTrace) {
       _reportStoreError(StorageOperation.load, error, stackTrace, phase: 'refresh');
     }
@@ -232,6 +233,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Timer? _modalTimer;
   final Set<String> _modalRetryOverrides = {};
   Timer? _timer;
+  DateTime? _personalWakeAt;
 
   /// The drain's wait for [minSendInterval] between two sends. Not a pause:
   /// [_timer] and [_pause] stay untouched, and [clear] or the move to the
@@ -265,6 +267,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
   final Map<String, _FailureMark> _refusalMarks = {};
   final Set<String> _personalRetryOverrides = {};
   DateTime? _lastEventDeliveredAt;
+
+  void _forgetMissingMarks() {
+    final ids = _store.snapshot().map((e) => e.id).toSet();
+    _refusalMarks.removeWhere((id, _) => !ids.contains(id));
+    _personalRetryOverrides.removeWhere((id) => !ids.contains(id));
+  }
 
   /// Captured by the online path alongside its key and section.
   int get configurationGeneration => _configurationGeneration;
@@ -824,8 +832,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
   void poke() {
     // Before [start] the queue is not read and no api key is set: a drain
     // now could send an entry with an empty key. [start] pokes itself.
-    if (!_started || _migrating || !_queueOpen) return;
+    if (!_started || _migrating) return;
+    if (!_queueOpen) {
+      if (_pause == OutboxPause.none) _cancelTimer();
+      return;
+    }
     if (!_isOwner) {
+      if (_pause == OutboxPause.none) _cancelTimer();
       if (_acquiring != null) {
         _askAgain = true;
       } else {
@@ -841,11 +854,14 @@ class OutboxDispatcher with WidgetsBindingObserver {
     // run to restamp their times after a clock sync and expire them later.
     if (_nextEntry() == null && !_needsPrune() && !_refreshPending) {
       _armModalTimer();
+      _armPersonalRetryTimer();
       return;
     }
+    if (_pause == OutboxPause.none) _cancelTimer();
     _draining = _drain().whenComplete(() {
       _draining = null;
       _armModalTimer();
+      _armPersonalRetryTimer();
       if (_pokeRequested) {
         _pokeRequested = false;
         poke();
@@ -902,6 +918,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   }
 
   void _resetFailureEvidence() {
+    if (_pause == OutboxPause.none) _cancelTimer();
     _refusalMarks.clear();
     _personalRetryOverrides.clear();
     _lastEventDeliveredAt = null;
@@ -1175,6 +1192,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
         phase = 'refresh';
         _refreshPending = false;
         await _store.refresh();
+        _forgetMissingMarks();
       }
       phase = 'prune';
       await _store.sync();
@@ -1640,6 +1658,38 @@ class OutboxDispatcher with WidgetsBindingObserver {
   void _cancelTimer() {
     _timer?.cancel();
     _timer = null;
+    _personalWakeAt = null;
+  }
+
+  /// Shares the pause timer while no shared pause runs. Only this namespace's
+  /// unreserved entries can wake the foreground owner; WRIMP keeps its timer.
+  void _armPersonalRetryTimer() {
+    if (_pause != OutboxPause.none) return;
+    if (!_started || _migrating || _inBackground || !_canDrain || !_settings().enabled) {
+      _cancelTimer();
+      return;
+    }
+    final now = Clock.now();
+    final isCurrent = _currentFilter();
+    DateTime? earliest;
+    for (final entry in _store.snapshot()) {
+      if (entry.isModalImpression || _inFlight.contains(entry.id) || !isCurrent(entry) ||
+          _inPeerGrace(entry, now) != null) {
+        continue;
+      }
+      final retry = _refusalMarks[entry.id]?.retryAt;
+      if (retry != null && (earliest == null || retry.isBefore(earliest))) earliest = retry;
+    }
+    if (earliest == _personalWakeAt && _timer?.isActive == true) return;
+    _cancelTimer();
+    if (earliest == null) return;
+    _personalWakeAt = earliest;
+    final delay = earliest.difference(now);
+    _timer = timerFactory(delay.isNegative ? Duration.zero : delay, () {
+      _timer = null;
+      _personalWakeAt = null;
+      poke();
+    });
   }
 
   void _registerLifecycleObserver() {
