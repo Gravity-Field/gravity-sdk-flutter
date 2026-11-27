@@ -281,7 +281,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// so no entry the migration has not put on record yet can be sent.
   bool _migrating = false;
 
-  /// Whether this launch has sent its unreadable-entries report.
+  /// Whether this launch has handed its unreadable-entries report over.
   bool _unreadableReported = false;
 
   /// One report for everything the load and the migration could not read,
@@ -289,7 +289,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// first later read that succeeds.
   void _reportUnreadable() {
     if (!_started || _migrating || _unreadableReported || !_store.isLoaded) return;
-    _store.reportUnreadable(onDelivered: () => _unreadableReported = true);
+    _unreadableReported = true;
+    _store.reportUnreadable();
   }
 
   /// The queue has something it may send: it is enabled, or modal WRIMP waits.
@@ -839,6 +840,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       _reportUnreadable();
     } catch (error, stackTrace) {
       _reportStoreError(StorageOperation.load, error, stackTrace, phase: 'flush');
+      await (_draining ?? Future<void>.value());
       return;
     }
     try {
@@ -1037,6 +1039,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
     // When the previous send of this pass began, for [minSendInterval].
     DateTime? lastSendAt;
     try {
+      // A failed start may have recovered on an append: submit its one
+      // unreadable-entries report even without a flush or in-app read.
+      if (!await load()) return;
       // Another engine may have written or removed entries (row 24).
       if (_peers) {
         phase = 'refresh';

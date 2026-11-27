@@ -214,9 +214,9 @@ void main() {
     expect(store.snapshot().map((e) => e.id), ['valid']);
     expect(sent, hasLength(1), reason: '$sent');
     expect(sent.single['level'], 'error');
-    expect(sent.single['message'], 'Outbox entries unreadable: 2 lost');
+    expect(sent.single['message'], 'Event queue entries unreadable');
     expect((sent.single['tags'] as Map)['section'], 'OutboxStore.load');
-    expect(sent.single['extra'], {'lostEntries': 2, 'futureVersion': 1});
+    expect(sent.single['extra'], {'lost': 2, 'futureVersion': 1});
     // Unreadable keys go; an entry of a newer schema stays for a newer SDK.
     expect(await outboxKeys(), {valid.storageKey, '${Prefs.outboxEntryPrefix}:future'});
 
@@ -247,7 +247,7 @@ void main() {
 
     expect(delivered, ['a', 'b']);
     expect(await outboxKeys(), isEmpty, reason: 'the odd key is removed with the delivered ones');
-    expect(sent.single['extra'], containsPair('lostEntries', 1));
+    expect(sent.single['extra'], containsPair('lost', 1));
   });
 
   test('row 23: createdAt in the future is clamped to now on load', () async {

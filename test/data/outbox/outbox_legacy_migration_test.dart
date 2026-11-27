@@ -183,9 +183,9 @@ void main() {
 
     expect(sent, hasLength(1), reason: '$sent');
     expect(sent.single['level'], 'error');
-    expect(sent.single['message'], 'Outbox entries unreadable: 2 lost');
+    expect(sent.single['message'], 'Event queue entries unreadable');
     expect((sent.single['tags'] as Map)['section'], 'OutboxStore.load');
-    expect(sent.single['extra'], {'lostEntries': 2, 'futureVersion': 0});
+    expect(sent.single['extra'], {'lost': 2, 'futureVersion': 0});
   });
 
   test('a migrated entry is sent with the body 0.26.x stored, null ctx key included', () async {
@@ -302,7 +302,7 @@ void main() {
     expect(disk.map((e) => e['id']), ['e1']);
     expect(jsonEncode(disk), isNot(contains('SECRET')));
     expect(await legacyKeyPresent(), isFalse);
-    expect(sent.single['extra'], containsPair('lostEntries', 1));
+    expect(sent.single['extra'], containsPair('lost', 1));
   });
 
   test('a failed legacy removal keeps migrated entries out of this launch and is only retried next time', () async {
@@ -401,7 +401,7 @@ void main() {
 
     expect(await legacyKeyPresent(), isFalse);
     expect(store.isEmpty, isTrue);
-    expect(sent.single['extra'], containsPair('lostEntries', 1));
+    expect(sent.single['extra'], containsPair('lost', 1));
   });
 
   test('lost entries of the load and the migration make one report with their sum', () async {
@@ -420,8 +420,8 @@ void main() {
     await dispatcher.start();
 
     expect(sent, hasLength(1), reason: '$sent');
-    expect(sent.single['message'], 'Outbox entries unreadable: 3 lost');
-    expect(sent.single['extra'], {'lostEntries': 3, 'futureVersion': 1});
+    expect(sent.single['message'], 'Event queue entries unreadable');
+    expect(sent.single['extra'], {'lost': 3, 'futureVersion': 1});
     // The newer entry stays for its SDK, and migrated entries come after it.
     final disk = await readDiskOutbox();
     expect(disk.map((e) => e['id']), ['future', 'e1', 'w1', 'e2']);
@@ -512,13 +512,13 @@ void main() {
       namespace: () => ns,
     );
     await dispatcher.start();
-    final unreadable = sent.where((r) => r['message'].toString().startsWith('Outbox entries unreadable'));
+    final unreadable = sent.where((r) => r['message'].toString().startsWith('Event queue entries unreadable'));
     expect(unreadable, isEmpty);
 
     expect(await dispatcher.load(), isTrue);
     expect(await dispatcher.load(), isTrue);
     expect(unreadable, hasLength(1));
-    expect(unreadable.single['extra'], {'lostEntries': 1, 'futureVersion': 0});
+    expect(unreadable.single['extra'], {'lost': 1, 'futureVersion': 0});
   });
 
   test('migrated entries follow the queue already on disk', () async {

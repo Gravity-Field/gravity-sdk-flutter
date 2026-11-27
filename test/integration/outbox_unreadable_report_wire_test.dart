@@ -14,6 +14,20 @@ import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _FailFirstReadPrefs extends Prefs {
+  _FailFirstReadPrefs() : super.forTesting();
+  bool _first = true;
+
+  @override
+  Future<Map<String, String?>> readOutboxEntries() async {
+    if (_first) {
+      _first = false;
+      throw StateError('preferences unavailable');
+    }
+    return super.readOutboxEntries();
+  }
+}
+
 void main() {
   final reporter = ErrorReporter.instance;
   final originalNow = Clock.now;
@@ -97,68 +111,58 @@ void main() {
   });
 
   for (final status in [503, 429]) {
-    test('unreadable entries are reported again after sdk-sentry answers $status', () async {
+    test('unreadable entries are reported once even when sdk-sentry answers $status', () async {
       errorStatus = status;
       final hold = Completer<void>();
       holdReport = hold;
       await dispatcher.start();
       await waitFor(() => reports.length == 1, 'the first report must reach sdk-sentry');
-      expect(reports.single['message'], 'Outbox entries unreadable: 2 lost');
-      expect(reports.single['extra'], {'lostEntries': 2, 'futureVersion': 1});
 
       await dispatcher.load();
-      await dispatcher.load();
-      await pumpEventQueue();
-      expect(reports, hasLength(1), reason: 'a report still in flight must not be duplicated');
+      await dispatcher.pendingCount;
+      expect(reports, hasLength(1), reason: 'handoff marks the report before delivery');
       hold.complete();
       await settled();
 
       errorStatus = 200;
       await dispatcher.load();
-      await settled();
-      expect(reports, hasLength(2), reason: 'failed delivery keeps both the counter and the pending report');
-      expect(reports.last['message'], 'Outbox entries unreadable: 2 lost');
-      expect(reports.last['extra'], {'lostEntries': 2, 'futureVersion': 1});
-
-      await dispatcher.load();
+      await dispatcher.flush();
       await dispatcher.pendingCount;
-      expect(reports, hasLength(2), reason: 'a delivered report is not retried');
-      // Verify the store consumed the counters, independently of the
-      // dispatcher's flag and ErrorReporter's once-per-launch suppression.
+      await settled();
+      expect(reports, hasLength(1), reason: 'failed delivery is never retried by queue callers');
+      expect(reports.single['message'], 'Event queue entries unreadable');
+      expect(reports.single['level'], 'error');
+      expect(reports.single['extra'], {'lost': 2, 'futureVersion': 1});
+      expect((reports.single['tags'] as Map)['section'], 'OutboxStore.load');
+
+      // Counters are consumed at handoff too, independently of the
+      // dispatcher flag and the reporter's launch fingerprint.
       reporter.resetLaunchFingerprintsForTests();
       store.reportUnreadable();
-      await pumpEventQueue();
-      expect(reports, hasLength(2));
+      await settled();
+      expect(reports, hasLength(1));
     });
   }
 
-  test('losses found after a failed report are included in its retry', () async {
+  test('losses found after a failed report do not produce another launch report', () async {
     errorStatus = 503;
     await dispatcher.start();
     await settled();
-    expect(reports.single['message'], 'Outbox entries unreadable: 2 lost');
-    expect(reports.single['extra'], {'lostEntries': 2, 'futureVersion': 1});
+    expect(reports.single['extra'], {'lost': 2, 'futureVersion': 1});
 
-    // A later legacy migration finds one more unreadable entry after the
-    // first report failed, so the retry must carry all 3.
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('gravity_outbox', '[null]');
     await store.migrateLegacy('ns');
 
     errorStatus = 200;
     await dispatcher.load();
+    await dispatcher.flush();
+    await dispatcher.pendingCount;
     await settled();
-    expect(reports, hasLength(2));
-    expect(reports.last['message'], 'Outbox entries unreadable: 3 lost');
-    expect(reports.last['extra'], {'lostEntries': 3, 'futureVersion': 1});
-    await dispatcher.load();
-    reporter.resetLaunchFingerprintsForTests();
-    store.reportUnreadable();
-    await pumpEventQueue();
-    expect(reports, hasLength(2), reason: 'the delivered sum consumes all accumulated losses');
+    expect(reports, hasLength(1));
   });
 
-  test('the rate limit leaves unreadable counts pending until the next reporting window', () async {
+  test('a rate-limited unreadable report is consumed without buffering or retry', () async {
     ErrorReporter.sendOverride = (_) {};
     for (final letter in 'abcdefghij'.split('')) {
       reporter.report(message: 'Fill $letter', level: 'error', section: 'RateLimit');
@@ -171,10 +175,94 @@ void main() {
 
     now = now.add(const Duration(minutes: 1));
     await dispatcher.load();
+    await dispatcher.pendingCount;
+    await dispatcher.flush();
+    reporter.resetLaunchFingerprintsForTests();
+    store.reportUnreadable();
+    await settled();
+    expect(reports, isEmpty, reason: 'handoff consumed the counts even though the limiter refused it');
+  });
+
+  test('a failed start reports unreadable entries after the first later successful load only', () async {
+    dispatcher = OutboxDispatcher(
+      store: OutboxStore(prefs: _FailFirstReadPrefs()),
+      sender: (_) async => fail('no readable entry should be sent'),
+      settings: () => const OfflineQueueSettings(enabled: false),
+      namespace: () => 'ns',
+    );
+    await dispatcher.start();
     await settled();
     expect(reports, hasLength(1));
-    expect(reports.single['extra'], {'lostEntries': 2, 'futureVersion': 1});
+    expect(reports.single['message'], 'Event queue storage unavailable: load StateError');
+
+    expect(await dispatcher.load(), isTrue);
+    await settled();
+    expect(reports, hasLength(2));
+    expect(reports.last['message'], 'Event queue entries unreadable');
+    expect(reports.last['extra'], {'lost': 2, 'futureVersion': 1});
+
+    reporter.resetLaunchFingerprintsForTests();
+    expect(await dispatcher.load(), isTrue);
+    await dispatcher.pendingCount;
+    await dispatcher.start();
+    await settled();
+    expect(reports, hasLength(2));
+  });
+
+  test('a drain reports unreadable entries once after start could not read the queue', () async {
+    errorStatus = 503;
+    final delivered = <String>[];
+    dispatcher = OutboxDispatcher(
+      store: OutboxStore(prefs: _FailFirstReadPrefs()),
+      sender: (entry) async => delivered.add(entry.id),
+      settings: () => const OfflineQueueSettings(),
+      namespace: () => 'ns',
+    );
+    await dispatcher.start();
+    await settled();
+    expect(reports, hasLength(1));
+    expect(reports.single['message'], 'Event queue storage unavailable: load StateError');
+
+    // Appending recovers the read. Its poke starts a drain, without a
+    // public flush, count or in-app load to submit the unreadable report.
+    expect(await dispatcher.enqueue(OutboxEntry(
+      id: 'event',
+      kind: OutboxKind.event,
+      createdAt: now,
+      body: const {'id': 'event'},
+    )), isTrue);
+    await waitFor(() => !dispatcher.isDraining, 'the recovered queue must drain');
+    await settled();
+    expect(delivered, ['event']);
+    expect(reports, hasLength(2));
+    expect(reports.last['message'], 'Event queue entries unreadable');
+    expect(reports.last['extra'], {'lost': 2, 'futureVersion': 1});
+
+    reporter.resetLaunchFingerprintsForTests();
+    await dispatcher.flush();
+    await dispatcher.pendingCount;
     await dispatcher.load();
-    expect(reports, hasLength(1), reason: 'success consumes the pending unreadable report');
+    await settled();
+    expect(reports, hasLength(2));
+  });
+
+  test('flushQueue and pendingDeliveries do not retry a failed unreadable report', () async {
+    errorStatus = 503;
+    final originalPrefs = Prefs.instance;
+    Prefs.instance = Prefs.forTesting();
+    addTearDown(() => Prefs.instance = originalPrefs);
+    final sdk = GravitySDK.instance;
+    sdk.setOptions(offlineQueue: const OfflineQueueSettings());
+    await sdk.initialize(apiKey: 'unreadable-test-key', section: 'unreadable-section', logLevel: LogLevel.none);
+    await settled();
+    expect(reports, hasLength(1));
+    expect(reports.single['message'], 'Event queue entries unreadable');
+
+    errorStatus = 200;
+    await sdk.flushQueue();
+    expect(await sdk.pendingDeliveries, 0);
+    await sdk.flushQueue();
+    await settled();
+    expect(reports, hasLength(1));
   });
 }

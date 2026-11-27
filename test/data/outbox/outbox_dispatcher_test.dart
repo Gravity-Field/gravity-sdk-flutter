@@ -92,6 +92,19 @@ class _FailFirstRemovalPrefs extends Prefs {
   }
 }
 
+/// Controls one load while all other storage work keeps using the real store.
+class _HoldNextLoadStore extends OutboxStore {
+  _HoldNextLoadStore() : super(prefs: Prefs.forTesting());
+  Future<void> Function()? nextLoad;
+
+  @override
+  Future<void> load() {
+    final pending = nextLoad;
+    nextLoad = null;
+    return pending?.call() ?? super.load();
+  }
+}
+
 void main() {
   final t0 = DateTime.utc(2026, 8, 28, 11);
   late OutboxStore store;
@@ -430,6 +443,43 @@ void main() {
     expect(await d.pendingCount, 0);
     expect(sent, isEmpty);
     expect(timers, isEmpty);
+  });
+
+  test('a failed flush read still waits for a drain begun during that read', () async {
+    final heldStore = _HoldNextLoadStore();
+    final reading = Completer<void>();
+    final read = Completer<void>();
+    final onTheWire = Completer<void>();
+    final release = Completer<void>();
+    final d = OutboxDispatcher(
+      store: heldStore,
+      sender: (_) async {
+        onTheWire.complete();
+        await release.future;
+      },
+      settings: () => settings,
+    );
+    await d.start();
+    expect(await d.reserve(entry('a')), isTrue);
+    heldStore.nextLoad = () {
+      reading.complete();
+      return read.future;
+    };
+    var flushed = false;
+    final flushing = d.flush().then((_) => flushed = true);
+    await reading.future;
+
+    await d.release('a');
+    await onTheWire.future;
+    read.completeError(StateError('read failed'));
+    await pumpEventQueue();
+    final finishedBeforeDrain = flushed;
+    release.complete();
+    await flushing;
+    await pumpEventQueue();
+
+    expect(finishedBeforeDrain, isFalse, reason: 'flush must await the active drain even after its load failed');
+    expect(d.isDraining, isFalse);
   });
 
   test('flush retries a send that was already on the wire when it was called', () async {
