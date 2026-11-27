@@ -323,12 +323,14 @@ class Api {
     PageContext context,
     Options options, {
     DateTime? now,
+    String? section,
   }) async {
+    final capturedSection = section ?? GravitySDK.instance.section;
     final device = await DeviceUtils.instance.getDevice();
     final eventTime = formatEventTime(now ?? Clock.now());
 
     final raw = {
-      'sec': GravitySDK.instance.section,
+      'sec': capturedSection,
       'device': device.toJson(),
       'data': [
         for (final event in events)

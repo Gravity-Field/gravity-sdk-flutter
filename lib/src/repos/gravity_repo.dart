@@ -303,6 +303,7 @@ class GravityRepo {
     DateTime raisedAt,
     int anonymousGeneration,
     String? eventLifetime,
+    String? namespace,
   ) => OutboxEntry(
     id: const Uuid().v4(),
     kind: OutboxKind.event,
@@ -310,6 +311,7 @@ class GravityRepo {
     body: body,
     anonymousGeneration: anonymousGeneration,
     eventLifetime: eventLifetime,
+    namespace: namespace,
   );
 
   /// Baked into [_chooseBatcher] on first use; override in tests before the
@@ -371,6 +373,7 @@ class GravityRepo {
     Map<String, dynamic>? frozen;
     OutboxEntry? reserved;
     String? capturedLifetime;
+    String? capturedNamespace;
     // Until our own request is on the wire, any failure is someone else's
     // (the session request we waited for, storage) and says nothing about
     // this event: it must stay queued rather than be dropped as rejected.
@@ -391,14 +394,20 @@ class GravityRepo {
       final eventLifetime = await lifetimeSnapshot;
       capturedLifetime = eventLifetime;
       final context = await _mixPageContextAttributes(pageContext);
+      // Capture the whole namespace before device preparation or storage
+      // yields: initialize() may change it before the request is sent.
+      final apiKey = GravitySDK.instance.apiKey;
+      final section = GravitySDK.instance.section;
+      capturedNamespace = queueNamespace(apiKey, section);
       frozen = await _api.buildEventBody(
         events,
         known,
         context,
         options,
         now: raisedAt,
+        section: section,
       );
-      final entry = _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime);
+      final entry = _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime, capturedNamespace);
       // Asked inside the write: a clear that lands while the body is being
       // built or while the write waits its turn keeps the event off the disk,
       // where a restart would otherwise find it and send it.
@@ -462,6 +471,7 @@ class GravityRepo {
       sent = true;
       final response = await _api.postEventBody(
         body,
+        apiKey: apiKey,
         stopRetry: () => outbox.epoch != epoch,
       );
 
@@ -506,7 +516,7 @@ class GravityRepo {
         // reserved one, so a server failure pauses the queue instead of
         // waking it. The epoch is checked inside the write, where a clear can
         // no longer slip past it.
-        final entry = _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime);
+        final entry = _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime, capturedNamespace);
         queued = await outbox.reserve(entry, precondition: () => outbox.epoch == epoch);
         if (queued) await outbox.release(entry.id, failure: sent ? error : null, cause: error, stackTrace: stackTrace);
       } else if (reserved != null) {

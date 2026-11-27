@@ -665,7 +665,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
       );
       return false;
     }
-    final stamped = entry.copyWith(namespace: _namespace());
+    // Online preparation may have captured another namespace before an
+    // initialize() changed it; that namespace stays with the frozen body.
+    final stamped = entry.copyWith(namespace: entry.namespace ?? _namespace());
     if (!_isOwner && _peers) await _refreshAsPeer();
     try {
       final dropped = precondition == null
