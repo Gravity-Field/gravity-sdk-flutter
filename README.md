@@ -38,7 +38,7 @@
 
 ```yaml
 dependencies:
-  gravity_sdk: ^0.26.2
+  gravity_sdk: ^0.27.0
 ```
 
 Затем выполни команду:
