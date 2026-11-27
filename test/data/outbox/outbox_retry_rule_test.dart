@@ -867,7 +867,7 @@ void main() {
       d.onConfigurationChanged();
       await settle();
 
-      expect(delivered, ['b', 'a']);
+      expect(delivered, ['a', 'b'], reason: 'a configuration change clears refusal marks');
       expect(d.pause, OutboxPause.none);
       expect(timers.single.isActive, isFalse);
     });

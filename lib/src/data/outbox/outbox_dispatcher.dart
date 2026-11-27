@@ -895,9 +895,16 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// ticking: they are about the server, not about this setup.
   void onConfigurationChanged() {
     _configurationGeneration++;
+    _resetFailureEvidence();
     _endNetworkPause();
     if (_pause == OutboxPause.configuration) _endPause();
     poke();
+  }
+
+  void _resetFailureEvidence() {
+    _refusalMarks.clear();
+    _personalRetryOverrides.clear();
+    _lastEventDeliveredAt = null;
   }
 
   /// Drains now, ending a network, server or configuration pause, and
@@ -986,6 +993,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// online path still owns while the clear waits behind an earlier write.
   Future<void> clear() async {
     _epoch++;
+    _resetFailureEvidence();
     _endPaceWait();
     _resetClientPauses();
     try {
@@ -1006,6 +1014,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   @visibleForTesting
   Future<void> clearAllForTests() async {
     _epoch++;
+    _resetFailureEvidence();
     _endPaceWait();
     _modalRetryOverrides.clear();
     _modalTimer?.cancel();

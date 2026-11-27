@@ -803,6 +803,165 @@ void main() {
     expect(dropped, isEmpty);
   });
 
+  for (final failure in [403, 500]) {
+    test('T5 configuration_change_resets_marks_evidence_and_personal_state_$failure', () async {
+      send = (e) async { if (e.id == 'A') throw http(failure); };
+      await start(['A', 'B'], background: true);
+      now = d.pauseUntil!;
+      await d.flush(); // B succeeds; A remains for a separate background pass.
+      expect(d.lastEventDeliveredAt, isNotNull);
+      if (failure == 500) {
+        await d.flush();
+        expect(d.personalRetryTimes.keys, ['A']);
+      }
+      settings = const OfflineQueueSettings(enabled: false);
+      d.onConfigurationChanged();
+      expect(d.refusalMarkCount, 0);
+      expect(d.personalRetryTimes, isEmpty);
+      expect(d.lastEventDeliveredAt, isNull);
+      settings = const OfflineQueueSettings();
+      await d.flush();
+      expect(dropped, isEmpty);
+      expect(d.pause, failure == 403 ? OutboxPause.configuration : OutboxPause.server);
+      expect(d.pauseUntil!.difference(now), failure == 403 ? const Duration(minutes: 1) : const Duration(seconds: 5));
+      expect(d.refusalMarkCount, 1);
+    });
+
+    test('T5 clear_resets_marks_evidence_and_personal_state_$failure', () async {
+      send = (e) async { if (e.id == 'A') throw http(failure); };
+      await start(['A', 'B'], background: true);
+      now = d.pauseUntil!;
+      await d.flush();
+      if (failure == 500) await d.flush();
+      expect(d.lastEventDeliveredAt, isNotNull);
+      await d.clear();
+      expect(d.refusalMarkCount, 0);
+      expect(d.personalRetryTimes, isEmpty);
+      expect(d.lastEventDeliveredAt, isNull);
+      expect(await readDiskOutbox(), isEmpty);
+      await d.enqueue(entry('A'));
+      await settle();
+      expect(dropped, isEmpty);
+      expect(d.pause, failure == 403 ? OutboxPause.configuration : OutboxPause.server);
+      expect(d.pauseUntil!.difference(now), failure == 403 ? const Duration(minutes: 1) : const Duration(seconds: 5));
+    });
+  }
+
+  for (final success in [false, true]) {
+    test('T9 stale_generation_${success ? 'success' : 'refusal'}_supplies_no_state', () async {
+      final onWire = Completer<void>();
+      send = (_) async {
+        await onWire.future;
+        if (!success) throw http(403);
+      };
+      await start(['A']);
+      expect(attempted, ['A']);
+      settings = const OfflineQueueSettings(enabled: false);
+      d.onConfigurationChanged();
+      onWire.complete();
+      await settle();
+      expect(d.pause, OutboxPause.none);
+      expect(d.refusalMarkCount, 0);
+      expect(d.lastEventDeliveredAt, isNull);
+      expect(reports, isEmpty);
+    });
+
+    test('clear_during_probe_flight_ignores_${success ? 'success' : 'refusal'}', () async {
+      final probe = Completer<void>();
+      send = (e) async {
+        if (e.id == 'A') throw http(403);
+        await probe.future;
+        if (!success) throw http(403);
+      };
+      await start(['A', 'B']);
+      now = d.pauseUntil!;
+      timers.lastWhere((t) => t.isActive).fire();
+      await settle();
+      expect(attempted, ['A', 'B']);
+      await d.clear();
+      probe.complete();
+      await settle();
+      expect(d.pause, OutboxPause.none);
+      expect(d.refusalMarkCount, 0);
+      expect(d.personalRetryTimes, isEmpty);
+      expect(d.lastEventDeliveredAt, isNull);
+      expect(store.snapshot(), isEmpty);
+      expect(await readDiskOutbox(), isEmpty);
+      expect(configurationReports(), hasLength(1));
+      expect(rejectionReports(), isEmpty);
+    });
+  }
+
+  test('T9 stale_online_refusal_and_delivery_supply_no_state', () async {
+    await start([]);
+    final configuration = d.configurationGeneration;
+    await d.reserve(entry('A'));
+    d.onConfigurationChanged();
+    await d.release('A', failure: http(403), configurationGeneration: configuration);
+    settings = const OfflineQueueSettings(enabled: false);
+    await settle();
+    expect(d.pause, OutboxPause.none);
+    expect(d.refusalMarkCount, 0);
+    await d.complete(null, sentAt: now, epoch: d.epoch, configurationGeneration: configuration);
+    expect(d.lastEventDeliveredAt, isNull);
+    final epoch = d.epoch;
+    await d.clear();
+    await d.complete(null, sentAt: now, epoch: epoch, configurationGeneration: d.configurationGeneration);
+    expect(d.lastEventDeliveredAt, isNull);
+  });
+
+  test('T14 flush_ignores_a_30_minute_personal_timer_and_preserves_its_steps', () async {
+    send = (e) async { if (e.id == 'X') throw http(500); };
+    await start(['X', 'A']);
+    await endPause();
+    for (var i = 0; i < 6; i++) {
+      await d.flush();
+    }
+    expect(store.snapshot().single.attempts, 8);
+    expect(d.personalRetryTimes['X']!.difference(now), const Duration(minutes: 30));
+    final before = attempted.length;
+    send = (_) async {};
+    await d.flush();
+    expect(attempted.length, before + 1);
+    expect(delivered, ['A', 'X']);
+    expect(store.snapshot(), isEmpty);
+    expect(d.refusalMarkCount, 0);
+  });
+
+  test('T14 retry_after_still_blocks_flush_of_a_personal_entry', () async {
+    send = (e) async { if (e.id == 'X') throw http(500); };
+    await start(['X', 'A']);
+    await endPause();
+    await d.reserve(entry('R'));
+    await d.release('R', failure: http(429, retryAfter: '120'));
+    final before = attempted.length;
+    final until = d.pauseUntil;
+    await d.flush();
+    expect(attempted.length, before);
+    expect(d.pause, OutboxPause.retryAfter);
+    expect(d.pauseUntil, until);
+    expect(d.personalRetryTimes.keys, ['X']);
+  });
+
+  test('T15 restart_forgets_personal_state_but_keeps_attempts', () async {
+    send = (e) async { if (e.id == 'X') throw http(500); };
+    await start(['X', 'A']);
+    await endPause();
+    expect(store.snapshot().single.attempts, 2);
+    expect(d.personalRetryTimes.keys, ['X']);
+    final firstFailure = store.snapshot().single.firstServerErrorAt;
+    d.didChangeAppLifecycleState(AppLifecycleState.paused);
+    store = OutboxStore(prefs: Prefs.forTesting());
+    await start([]);
+    expect(d.pause, OutboxPause.server);
+    expect(d.pauseUntil!.difference(now), const Duration(seconds: 5));
+    expect(store.snapshot().single.attempts, 3);
+    expect(store.snapshot().single.firstServerErrorAt, firstFailure);
+    expect(d.personalRetryTimes, isEmpty);
+    expect(d.lastEventDeliveredAt, isNull);
+    expect(dropped, isEmpty);
+  });
+
   test('online_local_failure_keeps_the_event_and_counts_its_first_attempt', () async {
     await start([]);
     await d.reserve(entry('L'));
