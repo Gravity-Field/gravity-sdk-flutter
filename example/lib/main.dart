@@ -4,6 +4,7 @@ import 'package:example/src/core/theme/app_theme.dart';
 import 'package:example/src/core/widgets/custom_product_widget_builder.dart';
 import 'package:example/src/features/main/main_page.dart';
 import 'package:example/src/features/webview/webview_page.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -12,6 +13,8 @@ final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  if (kDebugMode) GravitySDK.instance.errorReportingEnabled = false;
 
   await GravitySDK.instance.initialize(
     apiKey: 'YzYyMTk2YzFmYTMzYmI5YjE0ZGQ3NjAyZjM4MDc1Yzk3ZDRlM2I2ZDZjNjc0MzI3YjViZTcyYTZjODI5ZWQ0YQ==',

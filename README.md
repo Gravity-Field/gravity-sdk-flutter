@@ -553,7 +553,7 @@ GravitySDK is not initialized. Call initialize() first.
 
 ## Телеметрия ошибок SDK
 
-Внутренние ошибки SDK (сбои запросов, разбора ответа, отрисовки) отправляются на `https://sdk-sentry.gravityfield.ai` — не чаще 10 отчётов в минуту, отчёт одного типа — не чаще раза за запуск приложения. Отключить отправку нельзя.
+Внутренние ошибки SDK (сбои запросов, разбора ответа, отрисовки) отправляются на `https://sdk-sentry.gravityfield.ai` — не чаще 10 отчётов в минуту, отчёт одного типа — не чаще раза за запуск приложения. Отправку можно отключить: `GravitySDK.instance.errorReportingEnabled = false` (или `setOptions(errorReportingEnabled: false)`) до `initialize()`; локальные логи при этом остаются.
 
 Что уходит в отчёте:
 

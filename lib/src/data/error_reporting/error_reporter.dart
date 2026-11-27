@@ -19,6 +19,9 @@ class ErrorReporter {
 
   static final ErrorReporter instance = ErrorReporter._();
 
+  /// Process-wide reporting setting, independent of SDK initialization.
+  static bool enabled = true;
+
   /// Unit/widget suites disable live transport and use the send override
   /// when they need to inspect payloads or control delivery completion.
   @visibleForTesting
@@ -170,6 +173,8 @@ class ErrorReporter {
   /// here when the policy skips it, when its type already went out this
   /// launch, or when the report is admitted; a report cut by the per-minute
   /// limit leaves it unmarked, and one whose delivery fails unmarks it.
+  /// Reporting disabled at entry marks the cause and returns before policy,
+  /// limits or identity lookup; nothing is buffered for later.
   /// A [cause] that is an HTTP failure adds the request (url, method, status,
   /// dio type) to `extra`, under the keys the caller passed.
   /// [onDelivered] runs only after a successful transport or test send;
@@ -184,6 +189,10 @@ class ErrorReporter {
     Object? cause,
     VoidCallback? onDelivered,
   }) {
+    if (!enabled) {
+      if (cause != null) markReported(cause);
+      return;
+    }
     // One failure, one report: the lowest layer that knows the context
     // reports it, and every layer above it that catches it again stays quiet.
     if (cause != null && wasReported(cause)) return;
@@ -376,8 +385,11 @@ class ErrorReporter {
 
   /// Hands [payload] to the transport. Completes with false when the attempt
   /// may be retried ([_isFinal]) and true otherwise; a failure never surfaces
-  /// as an error.
+  /// as an error. Disabling while an admitted report waits for identity
+  /// cancels its send and releases its type, but its admission still counts
+  /// against the per-minute budget.
   FutureOr<bool> _send(String cleanSection, Map<String, dynamic> payload, VoidCallback? onDelivered) {
+    if (!enabled) return false;
     bool delivered([Object? _]) {
       try {
         onDelivered?.call();

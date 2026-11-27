@@ -85,6 +85,15 @@ class GravitySDK {
 
   OfflineQueueSettings _offlineQueue = const OfflineQueueSettings();
 
+  /// Whether SDK error reports are sent to sdk-sentry. Defaults to true;
+  /// may be set before initialize and survives repeated initialization.
+  /// Local logs remain available when reporting is disabled.
+  /// Disabling before reporting spends no rate-limit budget. An attempt
+  /// admitted while enabled still counts toward 10/min if disabled while
+  /// resolving identity; its type is released without sending the report.
+  bool get errorReportingEnabled => ErrorReporter.enabled;
+  set errorReportingEnabled(bool value) => ErrorReporter.enabled = value;
+
   /// How long a `/visit` or `/event` response stays worth acting on. Campaigns
   /// from responses that took longer are not resolved (the screen has most
   /// likely changed). Also bounds the transient retry of `/visit`, `/event`
@@ -147,9 +156,13 @@ class GravitySDK {
     String? proxyUrl,
     bool? isFetchContentOnTrack,
     OfflineQueueSettings? offlineQueue,
+    bool? errorReportingEnabled,
     Duration? staleContentTimeout,
   }) {
     offlineQueue?.validate();
+    if (errorReportingEnabled != null) {
+      this.errorReportingEnabled = errorReportingEnabled;
+    }
     if (options != null) {
       this.options = options;
     }
