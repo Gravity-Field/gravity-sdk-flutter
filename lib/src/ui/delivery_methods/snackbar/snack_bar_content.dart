@@ -74,16 +74,29 @@ abstract class SnackBarContent {
           return;
         }
 
-        final overlay = Overlay.of(context);
+        final overlay = Overlay.maybeOf(context) ?? Navigator.maybeOf(context)?.overlay;
+        if (overlay == null) {
+          impression?.closed();
+          ErrorReporter.instance.report(
+            message: 'No Overlay or Navigator overlay found for snackbar presentation',
+            level: 'error',
+            section: 'SnackBarContent.show',
+            tags: const {'category': 'ui'},
+          );
+          return;
+        }
         final topOffset = _calculateTopOffset(context);
 
         late OverlayEntry entry;
 
         entry = OverlayEntry(
-          builder: (_) {
+          builder: (overlayContext) {
             return _SnackBarOverlay(
               impression: impression,
-              topOffset: topOffset,
+              initialTopOffset: topOffset,
+              topOffset: () => context.mounted
+                  ? _calculateTopOffset(context)
+                  : MediaQuery.maybePaddingOf(overlayContext)?.top ?? 0,
               durationSeconds: durationSeconds,
               onDismiss: () {
                 _entries.remove(entry);
@@ -123,20 +136,36 @@ abstract class SnackBarContent {
     }
 
     double? childAppBarHeight;
-    void visitor(Element element) {
+    void visitor(Element element, {required bool currentOnly}) {
       if (childAppBarHeight != null) return;
+      final widget = element.widget;
+      if (widget is Offstage && widget.offstage) return;
+      if (widget is TickerMode && !widget.enabled) return;
       if (element is StatefulElement && element.state is ScaffoldState) {
+        if (element.findRenderObject()?.attached != true) return;
+        // Only current-route changes need to notify this host Scaffold.
+        if (currentOnly && ModalRoute.isCurrentOf(element) != true) return;
         final scaffold = element.state as ScaffoldState;
         final height = scaffold.appBarMaxHeight;
         if (height != null && height > 0) {
           childAppBarHeight = height;
+          return;
         }
-      } else {
-        element.visitChildren(visitor);
       }
+      // A shell Scaffold can delegate its AppBar to a nested page.
+      element.visitChildren(
+        (child) => visitor(child, currentOnly: currentOnly),
+      );
     }
 
-    context.visitChildElements(visitor);
+    // Prefer the current page during transitions, then a page still onstage
+    // beneath a non-opaque route such as a host dialog or modal sheet.
+    context.visitChildElements((element) => visitor(element, currentOnly: true));
+    if (childAppBarHeight == null) {
+      context.visitChildElements(
+        (element) => visitor(element, currentOnly: false),
+      );
+    }
 
     if (childAppBarHeight != null) return childAppBarHeight!;
 
@@ -154,13 +183,15 @@ class _SnackBarDismissScope extends InheritedWidget {
 
 class _SnackBarOverlay extends StatefulWidget {
   final ModalImpression? impression;
-  final double topOffset;
+  final double initialTopOffset;
+  final double Function() topOffset;
   final int durationSeconds;
   final VoidCallback onDismiss;
   final SnackBarContent snackBarContent;
 
   const _SnackBarOverlay({
     this.impression,
+    required this.initialTopOffset,
     required this.topOffset,
     required this.durationSeconds,
     required this.onDismiss,
@@ -182,6 +213,8 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
   bool _hasAppeared = false;
   bool _positivePaint = false;
   bool _appearanceScheduled = false;
+  bool _metricsUpdateScheduled = false;
+  late double _topOffset;
   final _visibilityKey = UniqueKey();
   late final AnimationController _controller;
   late final Animation<Offset> _slideAnimation;
@@ -190,6 +223,7 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
   @override
   void initState() {
     super.initState();
+    _topOffset = widget.initialTopOffset;
     WidgetsBinding.instance.addObserver(this);
     final content = widget.snackBarContent.content;
     final campaign = widget.snackBarContent.campaign;
@@ -294,6 +328,23 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
   }
 
   @override
+  void didChangeMetrics() {
+    if (_metricsUpdateScheduled) return;
+    _metricsUpdateScheduled = true;
+    // Scaffold's appBarMaxHeight is updated during the next layout/build.
+    // Even keyboard metrics recheck placement once per frame; unchanged
+    // geometry below avoids rebuilding the snackbar.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _metricsUpdateScheduled = false;
+      if (!mounted) return;
+      final topOffset = widget.topOffset();
+      if (topOffset != _topOffset) {
+        setState(() => _topOffset = topOffset);
+      }
+    });
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _dismissTimer?.cancel();
@@ -305,14 +356,15 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
 
   @override
   Widget build(BuildContext context) {
+    final padding = MediaQuery.maybePaddingOf(context) ?? EdgeInsets.zero;
     Widget contents(BuildContext context) => widget.snackBarContent.buildContent(
       context,
       onDismiss: _dismiss,
     );
     return Positioned(
-      top: widget.topOffset + 8,
-      left: 16,
-      right: 16,
+      top: _topOffset + 8,
+      left: 16 + padding.left,
+      right: 16 + padding.right,
       child: GestureDetector(
         onVerticalDragEnd: (details) {
           if (details.velocity.pixelsPerSecond.dy < -100) {

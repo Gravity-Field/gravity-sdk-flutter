@@ -14,6 +14,7 @@ part 'frame_ui.g.dart';
 class FrameUI {
   final FrameContainer container;
   final Close? close;
+  @JsonKey(fromJson: _paramsFromJson)
   final FrameParams? params;
   final Arrow? arrow;
   @JsonKey(includeFromJson: false, includeToJson: false)
@@ -37,4 +38,10 @@ class FrameUI {
       dragHandle: DragHandle.tryParse(json['dragHandle']),
     );
   }
+}
+
+FrameParams? _paramsFromJson(Object? raw) {
+  if (raw == null) return null;
+  if (raw is Map<String, dynamic>) return FrameParams.fromJson(raw);
+  return FrameParams.invalid(raw);
 }

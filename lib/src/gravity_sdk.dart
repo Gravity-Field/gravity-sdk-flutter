@@ -42,6 +42,7 @@ import 'data/error_reporting/error_reporter.dart';
 import 'utils/identity_version.dart';
 import 'utils/logger.dart';
 import 'utils/step_resolver.dart';
+import 'utils/snackbar_duration.dart';
 
 typedef GravityEventCallback = void Function(TrackingEvent event);
 
@@ -1608,7 +1609,7 @@ class GravitySDK {
         context: context,
         snackBarContent: snackBarContent,
         impression: impression,
-        durationSeconds: content.variables.frameUI?.params?.duration ?? 4,
+        durationSeconds: effectiveSnackbarDurationSeconds(content),
       );
     } else {
       impression?.closed();

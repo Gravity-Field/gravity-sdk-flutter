@@ -414,7 +414,7 @@ void main() {
     },
   );
 
-  for (final interruption in ['overlay error', 'user change', 'reinitialize']) {
+  for (final interruption in ['timer', 'user change', 'reinitialize']) {
     testWidgets('deferred snackbar step releases on $interruption', (
       tester,
     ) async {
@@ -443,15 +443,20 @@ void main() {
             ),
           );
         }
+        await settle(tester);
+        if (interruption == 'timer') {
+          expect(find.text('Window 2'), findsOneWidget);
+          expect(count('/close'), 0);
+          expect(events.whereType<ContentCloseEvent>(), isEmpty);
+          expect(events.whereType<ContentVisibleImpressionEvent>(), hasLength(1));
+          expect(reports, isNot(contains('SnackBarContent.show')));
+          await tester.pump(const Duration(seconds: 5));
+        }
         await settle(tester, closes: 1);
         expect(routes.modalCount, 0);
         expect(count('/close'), 1);
         expect(events.whereType<ContentCloseEvent>(), hasLength(1));
-        if (interruption == 'overlay error') {
-          // The root Navigator's context has no ancestor Overlay. The
-          // deferred snackbar presenter catches this failure before attach.
-          expect(reports, contains('SnackBarContent.show'));
-        }
+        expect(events.whereType<ContentVisibleImpressionEvent>(), hasLength(1));
         await present(tester, host, 'openStep');
         expect(routes.modalCount, 1);
         Navigator.of(host).pop();
