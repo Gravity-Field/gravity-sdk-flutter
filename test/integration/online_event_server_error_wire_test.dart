@@ -386,9 +386,35 @@ void main() {
     expect((await readDiskOutbox()).single['attempts'], 0);
     final report = fromOutbox().single;
     expect(report.payload['level'], 'error');
-    expect(report.payload['message'], 'Outbox paused: HTTP 401 on /event');
+    expect(report.payload['message'], 'Event delivery refused by configuration: HTTP 401');
     expect(observed.where((r) => r.section == 'GravityRepo.event'), isEmpty);
   });
+
+  for (final queueFirst in [true, false]) {
+    test('configuration refusals with and without the queue share one delivered report (queue first: $queueFirst)',
+        () async {
+      final delivered = <Map<String, dynamic>>[];
+      ErrorReporter.sendOverride = delivered.add;
+      addTearDown(() {
+        ErrorReporter.sendOverride = null;
+        sdk.offlineQueue = const OfflineQueueSettings();
+      });
+      for (final queued in [queueFirst, !queueFirst]) {
+        sdk.offlineQueue = OfflineQueueSettings(enabled: queued);
+        a.eventStatus = queued ? 401 : 403;
+        await event(queued ? 'queued-refusal' : 'direct-refusal');
+      }
+
+      expect(a.count('/event'), 2);
+      expect(delivered, hasLength(1));
+      expect(delivered.single['message'],
+          'Event delivery refused by configuration: HTTP ${queueFirst ? 401 : 403}');
+      expect(delivered.single['level'], 'error');
+      expect(delivered.single['extra'], containsPair('context', queueFirst ? 'queue paused' : 'sent without the queue'));
+      expect(delivered.single['extra'], containsPair('status', queueFirst ? 401 : 403));
+      expect(await sdk.pendingDeliveries, 1, reason: 'the configuration refusal still preserves the queued event');
+    });
+  }
 
   test('row 6 online: 403, 404, 407 and 302 on an online /event keep the event queued', () async {
     for (final status in [403, 404, 407, 302]) {

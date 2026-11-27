@@ -139,8 +139,8 @@ void main() {
     expect(reports.single['message'], 'Outbox entries unreadable: 2 lost');
     expect(reports.single['extra'], {'lostEntries': 2, 'futureVersion': 1});
 
-    // A later legacy migration finds one more unreadable entry while the
-    // first report is still pending delivery, so the retry must carry all 3.
+    // A later legacy migration finds one more unreadable entry after the
+    // first report failed, so the retry must carry all 3.
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('gravity_outbox', '[null]');
     await store.migrateLegacy('ns');

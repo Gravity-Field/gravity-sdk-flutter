@@ -787,7 +787,21 @@ void main() {
 
   group('row 6: configuration pause', () {
     List<Map<String, dynamic>> configurationReports() =>
-        sent.where((p) => (p['message'] as String).startsWith('Outbox paused: HTTP')).toList();
+        sent.where((p) => (p['tags'] as Map)['outcome'] == 'configuration').toList();
+
+    test('redirects without a status share the 3xx report type and keep 4xx separate', () {
+      final d = dispatcher();
+      for (final status in <int?>[0, null, 301, 307]) {
+        d.reportConfigurationRefusal(status, queuePaused: false);
+      }
+      d.reportConfigurationRefusal(401, queuePaused: true);
+
+      expect(configurationReports().map((r) => r['message']), [
+        'Event delivery refused by configuration: HTTP 3xx',
+        'Event delivery refused by configuration: HTTP 401',
+      ]);
+      expect(configurationReports().first['extra'], {'status': 0, 'context': 'sent without the queue'});
+    });
 
     /// Two queued entries; the first gets [failure] and stops the queue.
     Future<OutboxDispatcher> pausedBy(Object failure) async {
@@ -961,7 +975,7 @@ void main() {
       expect(timers.last.delay, const Duration(seconds: 40));
     });
 
-    test('row 6: one configuration error report per launch', () async {
+    test('row 6: one report per configuration status class per launch', () async {
       final d = await pausedBy(http(401));
       failures.addAll([http(401), http(401)]);
       for (var i = 0; i < 2; i++) {
@@ -983,18 +997,67 @@ void main() {
       final reports = configurationReports();
       expect(reports, hasLength(1));
       expect(reports.single['level'], 'error');
-      expect(reports.single['message'], 'Outbox paused: HTTP 401 on /event');
+      expect(reports.single['message'], 'Event delivery refused by configuration: HTTP 401');
       expect((reports.single['tags'] as Map)['section'], 'OutboxDispatcher');
     });
 
-    test('row 6: the incident holds the report back even when the launch rule would not', () async {
+    test('a configuration incident reports both redirect and client classes, then suppresses the delivered type',
+        () async {
+      failures.addAll([http(302), http(401), http(401)]);
+      final d = dispatcher();
+      await d.start();
+      await d.enqueue(entry('a'));
+      await settle();
+      timers.last.fire();
+      await settle();
+
+      expect(configurationReports().map((r) => r['message']), [
+        'Event delivery refused by configuration: HTTP 302',
+        'Event delivery refused by configuration: HTTP 401',
+      ]);
+      timers.last.fire();
+      await settle();
+      expect(senderCalls, 3);
+      expect(configurationReports(), hasLength(2));
+      expect(d.pause, OutboxPause.configuration);
+    });
+
+    test('a configuration report whose delivery failed is retried within the same incident', () async {
+      var attempts = 0;
+      ErrorReporter.sendOverride = (payload) async {
+        attempts++;
+        if (attempts == 1) throw StateError('sdk-sentry unreachable');
+        sent.add(payload);
+      };
+      failures.addAll([http(401), http(401), http(401)]);
+      final d = dispatcher();
+      await d.start();
+      await d.enqueue(entry('a'));
+      await settle();
+      expect(configurationReports(), isEmpty);
+
+      timers.last.fire();
+      await settle();
+      expect(attempts, 2);
+      expect(configurationReports().single['message'], 'Event delivery refused by configuration: HTTP 401');
+      timers.last.fire();
+      await settle();
+      expect(senderCalls, 3);
+      expect(attempts, 2, reason: 'successful delivery suppresses the type for the rest of the launch');
+      expect(d.pause, OutboxPause.configuration);
+    });
+
+    test('row 6: the report limiter alone suppresses configuration reports', () async {
       await pausedBy(http(401));
       ErrorReporter.instance.resetLaunchFingerprintsForTests();
       failures.add(http(404));
       timers.last.fire();
       await settle();
 
-      expect(configurationReports().map((r) => r['message']), ['Outbox paused: HTTP 401 on /event']);
+      expect(configurationReports().map((r) => r['message']), [
+        'Event delivery refused by configuration: HTTP 401',
+        'Event delivery refused by configuration: HTTP 404',
+      ]);
     });
   });
 

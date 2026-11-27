@@ -1414,23 +1414,37 @@ class OutboxDispatcher with WidgetsBindingObserver {
     );
   }
 
-  /// The first Retry-After or configuration pause since the last delivery
-  /// opens an incident and reports it; the rest of the incident is quiet.
-  /// So does the first server pause an online `/event` causes (row 2);
-  /// server failures of queued sends are not reported (row 3).
-  /// [ErrorReporter.report] limits it further to one report per type and
-  /// launch: the status is the only number in the message, so a lasting
-  /// misconfiguration is one error per launch whatever the codes.
+  /// One report type for a configuration refusal, whether the event stayed
+  /// queued or made its online attempt without a reservation.
+  void reportConfigurationRefusal(int? status, {required bool queuePaused, Object? cause, StackTrace? stackTrace}) {
+    final statusText = status == null || status <= 0 ? '3xx' : '$status';
+    ErrorReporter.instance.report(
+      message: 'Event delivery refused by configuration: HTTP $statusText',
+      level: 'error',
+      section: 'OutboxDispatcher',
+      stacktrace: stackTrace?.toString(),
+      extra: {'status': status, 'context': queuePaused ? 'queue paused' : 'sent without the queue'},
+      tags: const {'category': 'delivery', 'endpoint': 'event', 'outcome': 'configuration'},
+      cause: cause,
+    );
+  }
+
+  /// Configuration pauses rely on the report limiter alone: each HTTP class
+  /// may report once per launch, and a failed delivery may be retried.
+  /// Retry-After and the server pause of an online event report only their
+  /// first pause since the last delivery; queued server retries stay quiet.
   void _reportPauseIncident(OutboxPause pause, int? status) {
+    if (pause == OutboxPause.configuration) {
+      reportConfigurationRefusal(status, queuePaused: true);
+      return;
+    }
     if (!_reportedIncidents.add(pause)) return;
-    final (message, level, outcome) = switch (pause) {
-      OutboxPause.retryAfter => ('Outbox paused by Retry-After on HTTP $status', 'warning', 'retry_after'),
-      OutboxPause.server => ('Outbox paused after HTTP $status on /event', 'warning', 'server_error'),
-      _ => ('Outbox paused: HTTP $status on /event', 'error', 'configuration'),
-    };
+    final (message, outcome) = pause == OutboxPause.retryAfter
+        ? ('Outbox paused by Retry-After on HTTP $status', 'retry_after')
+        : ('Outbox paused after HTTP $status on /event', 'server_error');
     ErrorReporter.instance.report(
       message: message,
-      level: level,
+      level: 'warning',
       section: 'OutboxDispatcher',
       extra: {'status': status},
       tags: {'category': 'delivery', 'outcome': outcome},

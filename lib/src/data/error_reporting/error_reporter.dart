@@ -310,13 +310,13 @@ class ErrorReporter {
 
   static final RegExp _uuid = RegExp(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}');
   static final RegExp _hexId = RegExp(r'\b(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}\b');
-  // An HTTP status after `-> ` keeps its class digit; any other digit run.
-  static final RegExp _statusOrDigits = RegExp(r'-> ([1-5])\d\d\b|\d+');
+  // HTTP and arrow statuses keep their class, including an explicit `3xx`.
+  static final RegExp _statusOrDigits = RegExp(r'-> ([1-5])(?:\d\d|xx)\b|\bHTTP ([1-5])(?:\d\d|xx)\b|\d+');
 
   /// The type of a report: the SDK section and the message with UUIDs and
-  /// hex ids replaced by `<id>`, an HTTP status after `-> ` by its class
-  /// (`-> 5xx`), and every other run of digits by `#`. A lasting 400 is then
-  /// not hidden behind an earlier 503, while all 5xx stay one type. Both
+  /// hex ids replaced by `<id>`, an HTTP or arrow status by its class
+  /// (`HTTP 4xx`, `-> 5xx`), and every other run of digits by `#`. A lasting
+  /// 400 is then not hidden behind an earlier 503, while all 5xx stay one type. Both
   /// arguments are the already sanitized section and message.
   @visibleForTesting
   static String fingerprintFor(String section, String message) => '${_normalize(section)}|${_normalize(message)}';
@@ -325,7 +325,11 @@ class ErrorReporter {
       text
           .replaceAll(_uuid, '<id>')
           .replaceAll(_hexId, '<id>')
-          .replaceAllMapped(_statusOrDigits, (m) => m[1] == null ? '#' : '-> ${m[1]}xx');
+          .replaceAllMapped(_statusOrDigits, (m) {
+            if (m[1] != null) return '-> ${m[1]}xx';
+            if (m[2] != null) return 'HTTP ${m[2]}xx';
+            return '#';
+          });
 
   /// Admitted reports whose delivery has not settled yet, so a test can wait
   /// for a real delivery to finish instead of sleeping.

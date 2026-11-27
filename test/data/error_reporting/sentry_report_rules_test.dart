@@ -107,6 +107,17 @@ void main() {
     expect([for (final p in sent) p['message']], ['$request -> 503', '$request -> 400']);
   });
 
+  test('HTTP status wording keeps redirect, client and server classes as distinct report types', () {
+    for (final status in ['3xx', '301', '307', '401', '403', '503', '502']) {
+      report('Delivery failed: HTTP $status');
+    }
+    expect(sent.map((p) => p['message']), [
+      'Delivery failed: HTTP 3xx',
+      'Delivery failed: HTTP 401',
+      'Delivery failed: HTTP 503',
+    ]);
+  });
+
   test('sentry rule 3: an hour later the same type is still suppressed in this launch', () {
     report('Config pause 401');
     now = now.add(const Duration(hours: 1));
@@ -125,6 +136,8 @@ void main() {
     expect(ErrorReporter.fingerprintFor('s', 'id 3f2b9c1d-0a4e-4b8f-9c3d-1e2f3a4b5c6d'), 's|id <id>');
     expect(ErrorReporter.fingerprintFor('s', 'GET /x -> 400'), 's|GET /x -> 4xx');
     expect(ErrorReporter.fingerprintFor('s', 'GET /x -> no response'), 's|GET /x -> no response');
+    expect(ErrorReporter.fingerprintFor('s', 'HTTP 401 after 20 ms -> 503'), 's|HTTP 4xx after # ms -> 5xx');
+    expect(ErrorReporter.fingerprintFor('s', 'HTTP 3xx -> 3xx'), 's|HTTP 3xx -> 3xx');
   });
 
   DioException dio(DioExceptionType type, {Object? error, String path = 'https://api.gravityfield.ai/v2/visit'}) =>

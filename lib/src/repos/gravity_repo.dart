@@ -534,6 +534,10 @@ class GravityRepo {
         ErrorReporter.markReported(error);
         rethrow;
       }
+      if (sent && failure?.kind == DeliveryFailureKind.configuration) {
+        outbox.reportConfigurationRefusal(failure!.status, queuePaused: false, cause: error, stackTrace: stackTrace);
+        rethrow;
+      }
       ErrorReporter.instance.report(
         message: ErrorReporter.messageForError(error),
         level: errorLevel(error),
