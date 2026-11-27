@@ -90,8 +90,9 @@ class OutboxEntry {
       isPlausibleWallClock(now) && !isPlausibleWallClock(createdAt) ? Duration.zero : now.difference(createdAt);
 
   bool isExpired(Duration maxAge, DateTime now) {
+    if (!isPlausibleWallClock(now)) return false;
     final age = ageAt(now);
-    return isModalImpression ? age >= effectiveMaxAge(maxAge) : age > maxAge;
+    return age >= effectiveMaxAge(maxAge);
   }
 
   /// This entry with its times made sense of at [now], or null when they

@@ -7,6 +7,7 @@ import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_entry.dart';
+import 'package:gravity_sdk/src/data/outbox/outbox_namespace.dart';
 import 'package:gravity_sdk/src/data/outbox/outbox_store.dart';
 import 'package:gravity_sdk/src/data/prefs/prefs.dart';
 import 'package:gravity_sdk/src/data/session/session_manager.dart';
@@ -86,13 +87,14 @@ void main() {
         firstServerErrorAt: firstServerErrorAt,
       );
 
-  OutboxDispatcher dispatcher() => OutboxDispatcher(
+  OutboxDispatcher dispatcher({String namespace = ''}) => OutboxDispatcher(
     store: store,
     sender: (e) async {
       if (failures.isNotEmpty) throw failures.removeAt(0);
       delivered.add(e.id);
     },
     settings: () => const OfflineQueueSettings(),
+    namespace: () => namespace,
   );
 
   Future<void> settle() => pumpEventQueue();
@@ -233,6 +235,157 @@ void main() {
     expect(store.snapshot(), isEmpty);
     expect(sent, isEmpty, reason: 'no expired summary');
   });
+
+  for (final (stampName, stamp) in [
+    ('1970', unset),
+    ('the future', DateTime.utc(2030, 1, 1)),
+  ]) {
+    for (final modal in [false, true]) {
+      for (final reloadAfterSync in [false, true]) {
+        final kind = modal ? 'WRIMP' : '/event';
+        final syncPath = reloadAfterSync ? 'on reload' : 'in the same launch';
+        test(
+          'N10: foreign $kind stamped in $stampName gets its full TTL after NTP $syncPath',
+          () async {
+            const maxAge = Duration(days: 7);
+            final foreignNamespace = outboxNamespace(
+              'old-api-key',
+              'old-section',
+            );
+            final currentNamespace = outboxNamespace(
+              'current-api-key',
+              'current-section',
+            );
+            final queued = OutboxEntry(
+              id: 'foreign',
+              kind: modal ? OutboxKind.engagement : OutboxKind.event,
+              createdAt: stamp,
+              namespace: foreignNamespace,
+              sequence: 1,
+              url: modal ? 'https://example.test/engagement?type=WRIMP&user=original' : null,
+              body: modal
+                  ? {'modalImpression': true}
+                  : {
+                      'sec': 'old-section',
+                      'user': {'uid': 'original'},
+                      'data': [
+                        {
+                          'type': 'queued',
+                          'eventTime': stamp.toIso8601String(),
+                        },
+                      ],
+                    },
+            );
+            final originalJson = queued.toJson();
+            SharedPreferences.setMockInitialValues({
+              queued.storageKey: jsonEncode(originalJson),
+            });
+            store = OutboxStore(prefs: Prefs.forTesting());
+            now = unset;
+            var d = dispatcher(namespace: currentNamespace);
+            await d.start();
+            await d.flush();
+
+            expect(
+              stored().createdAt,
+              stamp,
+              reason: '1970 is no time to restamp to',
+            );
+            expect(await onDisk(), originalJson);
+            expect(
+              delivered,
+              isEmpty,
+              reason: 'the current key must never send a foreign entry',
+            );
+            expect(await d.pendingCount, 0);
+            expect(sent, isEmpty);
+
+            now = unset.add(maxAge).add(const Duration(seconds: 1));
+            await d.flush();
+            expect(store.snapshot(), hasLength(1), reason: 'an unset clock cannot consume the delivery TTL');
+            expect(stored().createdAt, stamp);
+            expect(await onDisk(), originalJson);
+
+            now = synced;
+            if (reloadAfterSync) {
+              store = OutboxStore(prefs: Prefs.forTesting());
+              d = dispatcher(namespace: currentNamespace);
+              await d.start();
+            }
+            await d.flush();
+
+            expect(
+              stored().createdAt,
+              synced,
+              reason: 'NTP starts a full TTL instead of expiring the entry',
+            );
+            expect(
+              stored().namespace,
+              foreignNamespace,
+              reason: 'restamping must not adopt the current key',
+            );
+            expect(stored().attempts, 0);
+            final restampedJson = {
+              ...originalJson,
+              'createdAt': '2026-11-21T12:00:00.000Z',
+            };
+            expect(
+              await onDisk(),
+              restampedJson,
+              reason: 'the frozen request and storage namespace stay intact',
+            );
+            expect(delivered, isEmpty);
+            expect(sent, isEmpty, reason: 'NTP is not an expiry');
+
+            now = synced.add(maxAge).subtract(const Duration(seconds: 1));
+            await d.flush();
+            expect(
+              stored().createdAt,
+              synced,
+              reason: 'later drains must not extend the TTL',
+            );
+            expect(await onDisk(), restampedJson);
+            final reloaded = OutboxStore(prefs: Prefs.forTesting());
+            await reloaded.load();
+            expect(
+              reloaded.snapshot().single.createdAt,
+              synced,
+              reason: 'the restamp survives restart',
+            );
+
+            // Prove this dispatcher can send with the current key while the
+            // foreign entry stays queued for its own namespace until expiry.
+            await d.enqueue(entry('current', createdAt: now));
+            await d.flush();
+            expect(delivered, ['current']);
+            expect(stored().id, 'foreign');
+            expect(stored().namespace, foreignNamespace);
+            expect(await d.pendingCount, 0);
+            expect(sent, isEmpty);
+
+            now = synced.add(maxAge);
+            await d.flush();
+            expect(
+              store.snapshot(),
+              isEmpty,
+              reason: 'the full TTL ends at restamp + maxAge',
+            );
+            expect(await readDiskOutbox(), isEmpty);
+            expect(delivered, [
+              'current',
+            ], reason: 'expiry never sends with the current key');
+            expect(sent.single['extra'], containsPair('reason', 'expired'));
+            expect(sent.single['extra'], containsPair('count', 1));
+
+            now = now.add(const Duration(seconds: 1));
+            await d.flush();
+            expect(await readDiskOutbox(), isEmpty);
+            expect(sent, hasLength(1));
+          },
+        );
+      }
+    }
+  }
 
   test('server failures under an unset clock do not start the retry budget', () async {
     now = unset;

@@ -708,8 +708,8 @@ class OutboxDispatcher with WidgetsBindingObserver {
       return;
     }
     // Entries of other namespaces are never next, but a drain still has to
-    // run for their expiry.
-    if (_nextEntry() == null && !_anyExpired() && !_refreshPending) {
+    // run to restamp their times after a clock sync and expire them later.
+    if (_nextEntry() == null && !_needsPrune() && !_refreshPending) {
       _armModalTimer();
       return;
     }
@@ -945,10 +945,10 @@ class OutboxDispatcher with WidgetsBindingObserver {
     return end.isAfter(now) ? end : null;
   }
 
-  bool _anyExpired() {
+  bool _needsPrune() {
     final now = Clock.now();
     final maxAge = _settings().maxAge;
-    return _store.snapshot().any((entry) => entry.isExpired(maxAge, now));
+    return _store.snapshot().any((entry) => entry.restampedAt(now) != null || entry.isExpired(maxAge, now));
   }
 
   void _wakeModalRetries() =>

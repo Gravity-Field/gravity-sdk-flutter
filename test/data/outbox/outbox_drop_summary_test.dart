@@ -141,7 +141,7 @@ void main() {
     expect(await d.pendingCount, 0);
   });
 
-  test('an entry exactly 7 days old is still sent', () async {
+  test('an entry exactly 7 days old expires without being sent', () async {
     await store.append(entry('edge'), maxEntries: 500);
     Clock.now = () => t0.add(const Duration(days: 7));
 
@@ -149,8 +149,10 @@ void main() {
     await d.start();
     await d.flush();
 
-    expect(delivered, ['edge']);
-    expect(drops(), isEmpty);
+    expect(delivered, isEmpty);
+    expect(store.snapshot(), isEmpty);
+    expect(droppedIds, ['edge']);
+    expect(drops().single['extra'], containsPair('reason', 'expired'));
   });
 
   test('row 11 / sentry rule 4: overflow beyond 500 is one summary with the count', () async {
