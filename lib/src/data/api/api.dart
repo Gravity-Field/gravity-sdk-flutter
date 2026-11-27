@@ -538,6 +538,22 @@ class _SafeHttpLogger extends Interceptor {
   void _write(RequestOptions request, {int? status, DioExceptionType? failure}) {
     try {
       final endpoint = DiagnosticUrlSanitizer.sanitize(request.uri.toString());
+      if (status == 404 && request.uri.path.endsWith('/choose')) {
+        final body = request.data;
+        final items = body is Map ? body['data'] : null;
+        final targets = <String>[
+          if (items is List)
+            for (final item in items)
+              if (item is Map)
+                for (final key in const ['selector', 'campaignId', 'group'])
+                  if (item[key] is String)
+                    '$key ${DiagnosticUrlSanitizer.sanitize(item[key] as String)}',
+        ];
+        final target = targets.isEmpty ? '' : ' for ${targets.join(', ')}';
+        talker.logCustom(talker_lib.TalkerLog('No campaign$target (HTTP 404)',
+            key: talker_lib.TalkerKey.httpResponse, logLevel: talker_lib.LogLevel.info));
+        return;
+      }
       final result = status != null ? ' -> $status' : failure != null ? ' -> no response' : '';
       final isRequest = status == null && failure == null;
       final auth = isRequest && request.headers.keys.any((key) => key.toLowerCase() == 'authorization')

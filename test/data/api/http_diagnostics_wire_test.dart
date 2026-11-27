@@ -6,6 +6,7 @@ import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/api/api.dart';
 import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:talker/talker.dart' as talker_lib;
 
 void main() {
   late HttpServer server;
@@ -37,7 +38,7 @@ void main() {
     LoggerManager.instance.configure(LogLevel.none);
     await server.close(force: true);
   });
-  for (final code in [200, 401, 500]) {
+  for (final code in [200, 401, 404, 500]) {
     test(
       'HTTP diagnostics keep endpoint/status without secrets for $code',
       () async {
@@ -62,6 +63,10 @@ void main() {
         final logged = talker.history
             .map((data) => data.generateTextMessage())
             .join('\n');
+        if (code != 200) {
+          expect(talker.history.where((line) => line.logLevel == talker_lib.LogLevel.error), hasLength(1),
+              reason: 'HTTP failures outside /choose remain errors');
+        }
         expect(
           requests.single.queryParameters['token'],
           'QUERY_SECRET',

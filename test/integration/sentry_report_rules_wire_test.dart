@@ -13,8 +13,10 @@ import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
+import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:talker/talker.dart' as talker_lib;
 
 import '../support/loopback_http_overrides.dart';
 
@@ -207,6 +209,36 @@ void main() {
     expect(paths, contains(endsWith('/choose')), reason: 'the request reached the server');
     expect(observed, isEmpty);
   });
+
+  for (final target in ['selector', 'campaignId', 'group']) {
+    test('a 404 campaign miss for $target is logged at info and still throws', () async {
+      sdk.setOptions(
+        proxyUrl: 'http://127.0.0.1:${server.port}',
+        offlineQueue: const OfflineQueueSettings(enabled: false),
+      );
+      LoggerManager.instance.configure(LogLevel.debug);
+      addTearDown(() => LoggerManager.instance.configure(LogLevel.info));
+      talker.cleanHistory();
+
+      final request = switch (target) {
+        'selector' => sdk.getContentBySelector(selector: 'missing', pageContext: ctx()),
+        'campaignId' => sdk.getContentByCampaignId(campaignId: 'missing', pageContext: ctx()),
+        _ => sdk.getContentByGroup(group: 'missing', pageContext: ctx()),
+      };
+      await expectLater(
+        request,
+        throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'status', 404)),
+      );
+
+      expect(paths.where((p) => p.endsWith('/choose')), hasLength(1));
+      expect(talker.history.where((line) => line.logLevel == talker_lib.LogLevel.error), isEmpty);
+      final misses = talker.history.where((line) => line.message?.contains('No campaign') == true);
+      expect(misses, hasLength(1));
+      expect(misses.single.logLevel, talker_lib.LogLevel.info);
+      expect(misses.single.message, 'No campaign for $target missing (HTTP 404)');
+      expect(observed, isEmpty, reason: 'a campaign miss never reaches Sentry');
+    });
+  }
 
   String dead() => 'http://127.0.0.1:$deadPort';
 
