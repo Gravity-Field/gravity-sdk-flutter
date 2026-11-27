@@ -286,9 +286,13 @@ void main() {
     expect(await diskIds(), ['a', 'b']);
     expect(sent, hasLength(1), reason: '$sent');
     expect(sent.single['level'], 'warning');
-    expect(sent.single['message'], 'Outbox entry could not be removed from storage');
-    expect(sent.single['extra'], {'reason': 'delivered'});
-    expect((sent.single['tags'] as Map)['section'], 'OutboxStore.remove');
+    expect(sent.single['message'], 'Event queue storage unavailable: delete StateError');
+    expect(sent.single['extra'], {
+      'reason': 'delivered',
+      'phase': 'remove',
+      'description': 'Bad state: SharedPreferences rejected the removal of ${entry('a').storageKey}',
+    });
+    expect((sent.single['tags'] as Map)['section'], 'OutboxStore.delete');
 
     await store.sync();
     expect(await diskIds(), isEmpty);

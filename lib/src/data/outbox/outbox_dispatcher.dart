@@ -202,7 +202,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     try {
       await _store.refresh();
     } catch (error, stackTrace) {
-      _reportStoreError('refresh', error, stackTrace);
+      _reportStoreError(StorageOperation.load, error, stackTrace, phase: 'refresh');
     }
   }
   final OfflineQueueSettings Function() _settings;
@@ -272,7 +272,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       _reportUnreadable();
       return true;
     } catch (error, stackTrace) {
-      _reportStoreError('load', error, stackTrace);
+      _reportStoreError(StorageOperation.load, error, stackTrace, phase: 'load');
       return false;
     }
   }
@@ -321,7 +321,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       }
     } catch (error, stackTrace) {
       _ownerUnavailable = true;
-      _reportStoreError('owner', error, stackTrace);
+      _reportStoreError(StorageOperation.owner, error, stackTrace, phase: 'owner');
     }
     if (!wasOwner && _isOwner) {
       if (_peers) _refreshPending = true;
@@ -391,7 +391,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       if (namespace.isNotEmpty) await _store.migrateLegacy(namespace);
       await _adoptOrphans();
     } catch (error, stackTrace) {
-      _reportStoreError('start', error, stackTrace);
+      _reportStoreError(StorageOperation.load, error, stackTrace, phase: 'start');
     } finally {
       _migrating = false;
     }
@@ -427,7 +427,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     try {
       onEnqueued?.call();
     } catch (error, stackTrace) {
-      _reportStoreError('modalCallback', error, stackTrace);
+      _reportModalError('modalCallback', error, stackTrace);
     }
     try {
       await _sender(entry);
@@ -441,9 +441,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
       if (persisted) {
         final drops = _Drops();
         try {
-          await _deferModal(entry, error, stackTrace, drops);
+          await _deferModal(entry, error, stackTrace, drops, phase: 'modalRetry');
         } catch (storeError, storeTrace) {
-          _reportStoreError('modalRetry', storeError, storeTrace);
+          _reportStoreError(StorageOperation.write, storeError, storeTrace, phase: 'modalRetry');
         } finally {
           _reportAll(drops);
         }
@@ -453,7 +453,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       } else {
         // The report policy skips a network failure: nothing went wrong
         // with storage that this send could tell about.
-        _reportStoreError('modalBestEffort', error, stackTrace, cause: error);
+        _reportModalError('modalBestEffort', error, stackTrace, cause: error);
       }
       return persisted;
     } finally {
@@ -464,13 +464,19 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   /// A failed WRIMP send: schedule its own retry, or drop it into [drops]
   /// when it is rejected or past its delivery window.
-  Future<void> _deferModal(OutboxEntry entry, Object error, StackTrace stackTrace, _Drops drops) async {
+  Future<void> _deferModal(
+    OutboxEntry entry,
+    Object error,
+    StackTrace stackTrace,
+    _Drops drops, {
+    String phase = 'queue',
+  }) async {
     if (_storedEntry(entry.id) == null) return;
     final expired = entry.isExpired(_settings().maxAge, Clock.now());
     if (classifyError(error) == RetryClass.permanent || expired) {
       _dropped(entry);
       drops.add(expired ? 'expired' : 'rejected', entry, error: error, stackTrace: stackTrace);
-      await _store.removeById(entry.id, reason: expired ? 'expired' : 'rejected');
+      await _store.removeById(entry.id, reason: expired ? 'expired' : 'rejected', phase: phase);
       return;
     }
     final current = _storedEntry(entry.id)!;
@@ -579,7 +585,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     try {
       await _countFailure(stored, failure, stackTrace, drops);
     } catch (error, stackTrace) {
-      _reportStoreError('release', error, stackTrace);
+      _reportStoreError(StorageOperation.write, error, stackTrace, phase: 'release');
     } finally {
       _reportAll(drops);
     }
@@ -619,7 +625,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     try {
       await _store.replace(entry, precondition: precondition, rollbackOnFailure: requirePersistence);
     } catch (error, stackTrace) {
-      _reportStoreError('update', error, stackTrace);
+      _reportStoreError(StorageOperation.write, error, stackTrace, phase: 'update');
       if (requirePersistence) throw OutboxIdentityPersistenceFailure(error);
     }
   }
@@ -652,9 +658,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
   Future<void> _forget(String id, String section) async {
     _inFlight.remove(id);
     try {
-      await _store.removeById(id, reason: section == 'complete' ? 'delivered' : 'rejected');
+      await _store.removeById(
+        id,
+        reason: section == 'complete' ? 'delivered' : 'rejected',
+        phase: section,
+      );
     } catch (error, stackTrace) {
-      _reportStoreError(section, error, stackTrace);
+      _reportStoreError(StorageOperation.delete, error, stackTrace, phase: section);
     }
   }
 
@@ -700,7 +710,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       return !dropped.any((e) => e.id == entry.id);
     } catch (error, stackTrace) {
       onPersistenceFailure?.call();
-      _reportStoreError('persist', error, stackTrace, extra: {'phase': phase}, level: 'error');
+      _reportStoreError(StorageOperation.write, error, stackTrace, phase: phase);
       return false;
     }
   }
@@ -827,6 +837,11 @@ class OutboxDispatcher with WidgetsBindingObserver {
     try {
       await _store.load();
       _reportUnreadable();
+    } catch (error, stackTrace) {
+      _reportStoreError(StorageOperation.load, error, stackTrace, phase: 'flush');
+      return;
+    }
+    try {
       _wakeModalRetries();
       // A removal whose write failed earlier is retried now that the caller
       // says storage or network is back; otherwise a delivered entry would
@@ -836,7 +851,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       if (_peers) _refreshPending = true;
       poke();
     } catch (error, stackTrace) {
-      _reportStoreError('flush', error, stackTrace);
+      _reportStoreError(StorageOperation.write, error, stackTrace, phase: 'flush');
     }
     await (_draining ?? Future<void>.value());
   }
@@ -865,13 +880,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
     try {
       // Every time: a clear must reach what the owner queued a moment ago.
       if (!_isOwner && _peers) await _refreshAsPeer(force: true);
-      await _store.clearWhere((entry) => !entry.isModalImpression);
+      await _store.clearWhere((entry) => !entry.isModalImpression, phase: 'clear');
       // The WRIMP left may have finished a send while the clear waited for
       // storage; its retry timer follows what is on disk now.
       _armModalTimer();
       _log('cleared, pending ${_store.length}');
     } catch (error, stackTrace) {
-      _reportStoreError('clear', error, stackTrace);
+      _reportStoreError(StorageOperation.delete, error, stackTrace, phase: 'clear');
       rethrow;
     }
   }
@@ -900,7 +915,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       final isCurrent = _currentFilter();
       return _store.snapshot().where((entry) => !entry.isModalImpression && isCurrent(entry)).length;
     } catch (error, stackTrace) {
-      _reportStoreError('pendingCount', error, stackTrace);
+      _reportStoreError(StorageOperation.load, error, stackTrace, phase: 'pendingCount');
       return 0;
     }
   }
@@ -1059,7 +1074,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
         if (entry.isExpired(_settings().maxAge, Clock.now())) {
           _dropped(entry);
           drops.add('expired', entry);
-          await _store.removeById(entry.id, reason: 'expired');
+          await _store.removeById(entry.id, reason: 'expired', phase: phase);
           continue;
         }
 
@@ -1152,14 +1167,14 @@ class OutboxDispatcher with WidgetsBindingObserver {
               final reason = 'HTTP ${failure.status}';
               _dropped(entry);
               drops.add(reason, entry, error: error, stackTrace: stackTrace);
-              await _store.removeById(entry.id, reason: reason);
+              await _store.removeById(entry.id, reason: reason, phase: phase);
               continue;
           }
         }
 
         phase = 'after_delivery';
         if (epoch != _epoch && !entry.isModalImpression) return;
-        await _store.removeById(entry.id);
+        await _store.removeById(entry.id, phase: phase);
         if (!entry.isModalImpression) {
           _networkLevel = 0;
           _serverLevel = 0;
@@ -1170,7 +1185,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
       }
     } catch (error, stackTrace) {
       // Storage is unavailable: stop this drain instead of spinning on it.
-      _reportStoreError('drain', error, stackTrace, extra: {'phase': phase});
+      _reportStoreError(
+        phase == 'after_delivery' ? StorageOperation.delete : StorageOperation.write,
+        error,
+        stackTrace,
+        phase: phase,
+      );
     } finally {
       _reportAll(drops);
     }
@@ -1544,20 +1564,25 @@ class OutboxDispatcher with WidgetsBindingObserver {
   }
 
   void _reportStoreError(
-    String section,
+    StorageOperation operation,
     Object error,
     StackTrace stackTrace, {
+    required String phase,
     Map<String, dynamic>? extra,
-    String level = 'warning',
     Object? cause,
   }) {
-    _log('store unavailable in $section${extra == null ? '' : ' $extra'}: ${ErrorReporter.messageForError(error)}');
+    _log('store unavailable in $phase${extra == null ? '' : ' $extra'}: ${ErrorReporter.messageForError(error)}');
+    reportOutboxStoreError(operation, error, stackTrace, phase: phase, extra: extra, cause: cause);
+  }
+
+  // A modal callback or best-effort send failed, independently of storage.
+  void _reportModalError(String section, Object error, StackTrace stackTrace, {Object? cause}) {
+    _log('failure in $section: ${ErrorReporter.messageForError(error)}');
     ErrorReporter.instance.report(
       message: 'Outbox store unavailable: ${ErrorReporter.messageForError(error)}',
-      level: level,
+      level: 'warning',
       section: 'OutboxDispatcher.$section',
       stacktrace: stackTrace.toString(),
-      extra: extra,
       tags: const {'category': 'delivery', 'outcome': 'store_error'},
       cause: cause,
     );

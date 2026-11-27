@@ -503,7 +503,7 @@ void main() {
 
       expect(await sdk.pendingDeliveries, 1);
       expect(
-        sections.where((s) => s == 'OutboxDispatcher.update'),
+        sections.where((s) => s == 'OutboxStore.write'),
         hasLength(1),
         reason: '$sections',
       );

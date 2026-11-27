@@ -6,6 +6,35 @@ import 'package:gravity_sdk/src/data/prefs/prefs.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/utils/clock.dart';
 
+/// Storage reports group by operation and error class, keeping the old phase
+/// in extra. Removals (complete, discard, clear, after_delivery) are delete;
+/// mutations (persist, update, release, flush sync/adopt, modalRetry and drain
+/// refresh) are write. Reads (start, load, flush load, pendingCount and peer
+/// refresh) are load;
+/// ownership failures are owner. Modal callbacks and best-effort sends are
+/// not storage operations and keep their own reports.
+enum StorageOperation { write, delete, load, owner }
+
+/// The shared report type for dispatcher failures and best-effort removals.
+void reportOutboxStoreError(
+  StorageOperation operation,
+  Object error,
+  StackTrace stackTrace, {
+  required String phase,
+  Map<String, dynamic>? extra,
+  Object? cause,
+}) {
+  ErrorReporter.instance.report(
+    message: 'Event queue storage unavailable: ${operation.name} ${error.runtimeType}',
+    level: operation == StorageOperation.write ? 'error' : 'warning',
+    section: 'OutboxStore.${operation.name}',
+    stacktrace: stackTrace.toString(),
+    extra: {'phase': phase, 'description': ErrorReporter.messageForError(error), ...?extra},
+    tags: const {'category': 'delivery', 'outcome': 'store_error'},
+    cause: cause,
+  );
+}
+
 /// FIFO persistence for [OutboxEntry] on top of SharedPreferences.
 ///
 /// Every entry lives under its own key ([OutboxEntry.storageKey]), so a
@@ -490,13 +519,18 @@ class OutboxStore {
   /// is updated whatever the disk says: a removal the platform refused is
   /// retried by [sync] and reported once per launch, since the entry could
   /// come back on the next launch.
-  Future<void> removeById(String id, {String reason = 'delivered'}) async {
+  Future<void> removeById(String id, {String reason = 'delivered', String phase = 'remove'}) async {
     await load();
     await _transaction(() {
       final removed = _entries.where((e) => e.id == id).toList();
       if (removed.isEmpty) return null;
       _entries.removeWhere((e) => e.id == id);
-      return _Change(true, removals: removed.map((e) => e.storageKey).toList(), removalReason: reason);
+      return _Change(
+        true,
+        removals: removed.map((e) => e.storageKey).toList(),
+        removalReason: reason,
+        removalPhase: phase,
+      );
     });
   }
 
@@ -569,7 +603,7 @@ class OutboxStore {
   ///
   /// Throws when the platform refused a removal or a write; the keys it kept
   /// are retried by [sync].
-  Future<void> clearWhere(bool Function(OutboxEntry entry) test) async {
+  Future<void> clearWhere(bool Function(OutboxEntry entry) test, {String phase = 'clear'}) async {
     try {
       await load();
     } catch (_) {
@@ -589,7 +623,7 @@ class OutboxStore {
         failure = (error, stackTrace);
       }
       _entries.removeWhere(test);
-      final removal = await _removeAll(keys);
+      final removal = await _removeAll(keys, phase: phase);
       failure ??= removal;
       try {
         await _clearLegacyWhere(test);
@@ -709,7 +743,7 @@ class OutboxStore {
           rethrow;
         }
       }
-      await _removeAll(change.removals, reason: change.removalReason);
+      await _removeAll(change.removals, reason: change.removalReason, phase: change.removalPhase);
       return change.result;
     });
   }
@@ -732,7 +766,7 @@ class OutboxStore {
   /// Removes [keys] one by one; a refused one is kept for [sync]. Returns
   /// the first failure, or null when all of them are gone. With a [reason],
   /// a refusal is reported (once per launch: the report type has no reason).
-  Future<_Failure?> _removeAll(Iterable<String> keys, {String? reason}) async {
+  Future<_Failure?> _removeAll(Iterable<String> keys, {String? reason, String phase = 'remove'}) async {
     _Failure? failure;
     for (final key in keys) {
       _pendingWrites.remove(key);
@@ -746,12 +780,12 @@ class OutboxStore {
       }
     }
     if (failure != null && reason != null) {
-      ErrorReporter.instance.report(
-        message: 'Outbox entry could not be removed from storage',
-        level: 'warning',
-        section: 'OutboxStore.remove',
+      reportOutboxStoreError(
+        StorageOperation.delete,
+        failure.$1,
+        failure.$2,
+        phase: phase,
         extra: {'reason': reason},
-        tags: const {'category': 'delivery', 'outcome': 'store_error'},
       );
     }
     return failure;
@@ -763,11 +797,18 @@ typedef _Failure = (Object, StackTrace);
 /// What one mutation changed: its [result], the entries to write and the
 /// keys to remove.
 class _Change<T> {
-  const _Change(this.result, {this.writes = const [], this.removals = const [], this.removalReason});
+  const _Change(
+    this.result, {
+    this.writes = const [],
+    this.removals = const [],
+    this.removalReason,
+    this.removalPhase = 'remove',
+  });
 
   final T result;
   final List<OutboxEntry> writes;
   final List<String> removals;
+  final String removalPhase;
 
   /// Why the entries were removed, for the report a refused removal sends.
   final String? removalReason;

@@ -630,7 +630,7 @@ void main() {
     expect(summary, hasLength(1));
     expect(summary.single.payload['level'], 'warning');
     expect(summary.single.payload['extra'], containsPair('count', 1));
-    expect(observed.where((r) => r.section == 'OutboxDispatcher.persist'), hasLength(1));
+    expect(observed.where((r) => r.section == 'OutboxStore.write'), hasLength(1));
     expect(jsonEncode(observed.map((r) => r.payload).toList()), isNot(contains('EVENT_BODY_SECRET')));
   });
 

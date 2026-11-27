@@ -149,6 +149,9 @@ void main() {
     expect(report['extra'], {'bytes': 70008});
   });
 
+  Iterable<({String section, Map<String, dynamic> payload})> storageReports() =>
+      reports.where((r) => r.section == 'OutboxStore.write');
+
   test('row 20: a refused write is one error per launch whatever the step', () async {
     store = OutboxStore(prefs: _RefusingPrefs());
     final d = dispatcher();
@@ -158,10 +161,10 @@ void main() {
     expect(await d.enqueue(entry('b', 'b')), isFalse);
     expect(await d.reserve(entry('c', 'c')), isFalse);
 
-    final report = persistReports().single.payload;
+    final report = storageReports().single.payload;
     expect(report['level'], 'error');
-    expect(report['extra'], {'phase': 'reserve'});
-    expect(reports.where((r) => r.section.startsWith('OutboxDispatcher')), hasLength(1));
+    expect(report['extra'], {'phase': 'reserve', 'description': 'Bad state: disk full'});
+    expect(storageReports(), hasLength(1));
   });
 
   test('row 20: a refused enqueue names its step', () async {
@@ -171,8 +174,8 @@ void main() {
 
     expect(await d.enqueue(entry('a', 'a')), isFalse);
 
-    final report = persistReports().single.payload;
+    final report = storageReports().single.payload;
     expect(report['level'], 'error');
-    expect(report['extra'], {'phase': 'enqueue'});
+    expect(report['extra'], {'phase': 'enqueue', 'description': 'Bad state: disk full'});
   });
 }

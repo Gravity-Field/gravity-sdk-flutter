@@ -201,10 +201,10 @@ void main() {
     expect(server.count('/event'), 2, reason: 'one online attempt per event');
     expect(prefs.writes, 4, reason: 'the reservation and one more write per event');
     expect(await readDiskOutbox(), isEmpty);
-    final report = persistReports().single.payload;
+    final report = observed.where((r) => r.section == 'OutboxStore.write').single.payload;
     expect(report['level'], 'error');
-    expect(report['extra'], {'phase': 'reserve'});
-    expect(observed.where((r) => r.section.startsWith('OutboxDispatcher')), hasLength(1));
+    expect(report['extra'], {'phase': 'reserve', 'description': 'Bad state: disk full'});
+    expect(observed.where((r) => r.section == 'OutboxStore.write'), hasLength(1));
     expect(eventReports(), hasLength(1), reason: '$observed');
   });
 }
