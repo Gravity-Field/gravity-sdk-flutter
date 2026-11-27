@@ -376,19 +376,26 @@ class OutboxStore {
 
   /// Sends what [load] and [migrateLegacy] found unreadable so far as one
   /// error, with the entries of a newer schema left on disk in `extra`, and
-  /// starts counting again. Nothing is sent when nothing was lost.
-  void reportUnreadable() {
+  /// consumes those counts only after delivery. Calls [onDelivered] then,
+  /// or immediately when nothing was lost and no report is needed.
+  void reportUnreadable({void Function()? onDelivered}) {
     final lost = _lost;
     final futureVersion = _futureVersion;
-    _lost = 0;
-    _futureVersion = 0;
-    if (lost == 0) return;
+    if (lost == 0) {
+      onDelivered?.call();
+      return;
+    }
     ErrorReporter.instance.report(
       message: 'Outbox entries unreadable: $lost lost',
       level: 'error',
       section: 'OutboxStore.load',
       extra: {'lostEntries': lost, 'futureVersion': futureVersion},
       tags: const {'category': 'delivery', 'outcome': 'corrupt_store'},
+      onDelivered: () {
+        _lost -= lost;
+        _futureVersion -= futureVersion;
+        onDelivered?.call();
+      },
     );
   }
 

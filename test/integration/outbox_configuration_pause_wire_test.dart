@@ -153,6 +153,61 @@ void main() {
     expect(await sdk.pendingDeliveries, 0);
   });
 
+  test('assigning another proxyUrl lifts the configuration pause and sends to the new address', () async {
+    await sdk.initialize(apiKey: 'key-1', section: 's', logLevel: LogLevel.none);
+    await queueOffline('assigned-route');
+    await pauseOn(a, 404);
+
+    sdk.proxyUrl = b.url;
+    expect(outbox().pause, OutboxPause.none);
+    await waitFor(() => b.events.length == 1, 'assignment must wake the queue without flushQueue');
+    await settled();
+
+    expect(a.events, hasLength(1));
+    expect(b.events.single.authorization, 'Bearer key-1');
+    expect(await sdk.pendingDeliveries, 0);
+  });
+
+  test('assigning the same proxyUrl keeps the configuration pause and its timer', () async {
+    await sdk.initialize(apiKey: 'key-1', section: 's', logLevel: LogLevel.none);
+    await queueOffline('same-assigned-route');
+    await pauseOn(a, 401);
+    a.status = 200;
+    final pauseTimer = timers.lastWhere((t) => t.isActive);
+    final until = outbox().pauseUntil;
+
+    sdk.proxyUrl = a.url;
+    await pumpEventQueue();
+
+    expect(outbox().pause, OutboxPause.configuration);
+    expect(outbox().pauseUntil, until);
+    expect(pauseTimer.isActive, isTrue);
+    expect(a.events, hasLength(1));
+    await sdk.flushQueue();
+  });
+
+  test('assigning null removes the proxy and lifts the configuration pause', () async {
+    await sdk.initialize(apiKey: 'key-1', section: 's', logLevel: LogLevel.none);
+    await queueOffline('remove-proxy');
+    await pauseOn(a, 401);
+    final pauseTimer = timers.lastWhere((t) => t.isActive);
+    // Keep delivery disabled while the default production route is selected.
+    sdk.offlineQueue = const OfflineQueueSettings(enabled: false);
+    addTearDown(() => sdk.offlineQueue = const OfflineQueueSettings());
+
+    sdk.proxyUrl = null;
+
+    expect(sdk.proxyUrl, isNull);
+    expect(outbox().pause, OutboxPause.none);
+    expect(pauseTimer.isActive, isFalse);
+    expect(await sdk.pendingDeliveries, 1);
+    sdk.setOptions(proxyUrl: b.url);
+    sdk.offlineQueue = const OfflineQueueSettings();
+    await waitFor(() => b.events.length == 1, 're-enabled delivery must use the new proxy');
+    await settled();
+    expect(await sdk.pendingDeliveries, 0);
+  });
+
   group('row 6: initialize, proxyUrl change, flushQueue and the timer lift the pause', () {
     setUp(() async {
       await sdk.initialize(apiKey: 'key-1', section: 's', logLevel: LogLevel.none);

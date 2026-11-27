@@ -172,6 +172,8 @@ class ErrorReporter {
   /// limit leaves it unmarked, and one whose delivery fails unmarks it.
   /// A [cause] that is an HTTP failure adds the request (url, method, status,
   /// dio type) to `extra`, under the keys the caller passed.
+  /// [onDelivered] runs only after a successful transport or test send;
+  /// skipped, rate-limited and refused reports leave it uncalled.
   void report({
     required String message,
     required String level,
@@ -180,6 +182,7 @@ class ErrorReporter {
     Map<String, dynamic>? extra,
     Map<String, String>? tags,
     Object? cause,
+    VoidCallback? onDelivered,
   }) {
     // One failure, one report: the lowest layer that knows the context
     // reports it, and every layer above it that catches it again stays quiet.
@@ -207,6 +210,7 @@ class ErrorReporter {
           section: 'Network.tls',
           extra: _tlsExtra(cause!),
           tags: const {'category': 'network'},
+          onDelivered: onDelivered,
         );
     }
     String? admittedFingerprint;
@@ -256,8 +260,8 @@ class ErrorReporter {
       };
 
       final delivery = _nonEmpty(payload['uid'] as String?) != null
-          ? _send(cleanSection, payload)
-          : _resolveIdentityAndSend(cleanSection, payload);
+          ? _send(cleanSection, payload, onDelivered)
+          : _resolveIdentityAndSend(cleanSection, payload, onDelivered);
       void settle(bool keepType) {
         admittedFingerprint = null;
         _inFlight--;
@@ -342,6 +346,7 @@ class ErrorReporter {
   Future<bool> _resolveIdentityAndSend(
     String section,
     Map<String, dynamic> payload,
+    VoidCallback? onDelivered,
   ) async {
     String? storedUid;
     try {
@@ -362,13 +367,22 @@ class ErrorReporter {
       }
     }
     payload['uid'] = _nonEmpty(uid) ?? 'no-uid';
-    return _send(section, payload);
+    return _send(section, payload, onDelivered);
   }
 
   /// Hands [payload] to the transport. Completes with false when the attempt
   /// may be retried ([_isFinal]) and true otherwise; a failure never surfaces
   /// as an error.
-  FutureOr<bool> _send(String cleanSection, Map<String, dynamic> payload) {
+  FutureOr<bool> _send(String cleanSection, Map<String, dynamic> payload, VoidCallback? onDelivered) {
+    bool delivered([Object? _]) {
+      try {
+        onDelivered?.call();
+      } catch (_) {
+        // A caller's acknowledgement cannot undo an actual delivery.
+      }
+      return true;
+    }
+
     try {
       final observe = observer;
       if (observe != null) {
@@ -384,13 +398,13 @@ class ErrorReporter {
       if (send != null) {
         final completion = send(payload);
         if (completion is Future<void>) {
-          return completion.then((_) => true, onError: _isFinal);
+          return completion.then(delivered, onError: _isFinal);
         }
-        return true;
+        return delivered();
       }
       // Nothing is sent, as nothing would fail in production: the type stays.
-      if (disableNetworkForTests) return true;
-      return _dio.post(endpointForTests ?? _endpoint, data: payload).then((_) => true, onError: _isFinal);
+      if (disableNetworkForTests) return delivered();
+      return _dio.post(endpointForTests ?? _endpoint, data: payload).then(delivered, onError: _isFinal);
     } catch (error) {
       return _isFinal(error);
     }

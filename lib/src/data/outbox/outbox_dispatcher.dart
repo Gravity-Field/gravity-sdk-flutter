@@ -289,8 +289,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// first later read that succeeds.
   void _reportUnreadable() {
     if (!_started || _migrating || _unreadableReported || !_store.isLoaded) return;
-    _unreadableReported = true;
-    _store.reportUnreadable();
+    _store.reportUnreadable(onDelivered: () => _unreadableReported = true);
   }
 
   /// The queue has something it may send: it is enabled, or modal WRIMP waits.

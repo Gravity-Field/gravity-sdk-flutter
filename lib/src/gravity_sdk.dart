@@ -63,7 +63,16 @@ class GravitySDK {
   final _presentationGate = InAppPresentationGate.instance;
   ContentSettings contentSettings = ContentSettings();
   Options options = Options();
-  String? proxyUrl;
+  String? _proxyUrl;
+  String? get proxyUrl => _proxyUrl;
+  set proxyUrl(String? value) {
+    if (value == _proxyUrl) return;
+    _proxyUrl = value;
+    // A new route may fix a refused configuration. Before initialize()
+    // there is nothing to wake and the repo must stay unconstructed.
+    if (apiKey.isNotEmpty) GravityRepo.instance.outbox.onConfigurationChanged();
+  }
+
   bool isFetchContentOnTrack = true;
 
   /// Offline `/event` queue settings. Assigning invalid settings throws
@@ -150,10 +159,6 @@ class GravitySDK {
     if (isFetchContentOnTrack != null) {
       this.isFetchContentOnTrack = isFetchContentOnTrack;
     }
-    final proxyUrlChanged = proxyUrl != null && proxyUrl != this.proxyUrl;
-    if (proxyUrl != null) {
-      this.proxyUrl = proxyUrl;
-    }
     if (offlineQueue != null) {
       // Already validated above, before any option changed.
       _applyOfflineQueue(offlineQueue);
@@ -161,11 +166,8 @@ class GravitySDK {
     if (staleContentTimeout != null) {
       this.staleContentTimeout = staleContentTimeout;
     }
-    // Queued events go to the address current when they are sent: a new one
-    // may fix what the server refused. Before initialize() there is nothing
-    // to wake (see [_applyOfflineQueue]).
-    if (proxyUrlChanged && apiKey.isNotEmpty) {
-      GravityRepo.instance.outbox.onConfigurationChanged();
+    if (proxyUrl != null) {
+      this.proxyUrl = proxyUrl;
     }
   }
 
