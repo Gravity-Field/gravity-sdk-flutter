@@ -372,6 +372,7 @@ class GravityRepo {
 
     Map<String, dynamic>? frozen;
     OutboxEntry? reserved;
+    OutboxEntry? failedReservation;
     String? capturedLifetime;
     String? capturedNamespace;
     // Until our own request is on the wire, any failure is someone else's
@@ -414,6 +415,7 @@ class GravityRepo {
       if (await outbox.reserve(
         entry,
         precondition: () => outbox.epoch == epoch,
+        onPersistenceFailure: () => failedReservation = entry,
       )) {
         reserved = entry;
       }
@@ -501,7 +503,14 @@ class GravityRepo {
       // this event. After it, the event stays queued unless the server
       // refused it for good or answered 2xx (an unreadable success was still
       // delivered).
-      final failure = sent ? classifyDeliveryFailure(error, now: Clock.now()) : null;
+      final failure = sent || cleared ? classifyDeliveryFailure(error, now: Clock.now()) : null;
+      if (cleared && failure?.isTls != true && failure?.kind != DeliveryFailureKind.local) {
+        if (reserved != null) await outbox.discard(reserved.id);
+        // The facade must ignore this cleared request too. TLS and local
+        // failures still reach their normal report below.
+        ErrorReporter.markReported(error);
+        rethrow;
+      }
       final keep = !cleared && (failure == null || _keepsEventQueued.contains(failure.kind));
       var queued = false;
       var reported = false;
@@ -523,6 +532,8 @@ class GravityRepo {
         // A refusal (row 7) of a stored entry goes into the dispatcher's
         // drop summary; that is this failure's report.
         reported = await outbox.discard(reserved.id, failure: sent && !cleared ? error : null);
+      } else if (!cleared && sent && failedReservation != null) {
+        reported = outbox.reportRejectedEntry(failedReservation!, error);
       }
 
       // A queued event is not reported: the outbox dispatcher reports what
@@ -535,7 +546,18 @@ class GravityRepo {
         rethrow;
       }
       if (sent && failure?.kind == DeliveryFailureKind.configuration) {
-        outbox.reportConfigurationRefusal(failure!.status, queuePaused: false, cause: error, stackTrace: stackTrace);
+        outbox.reportConfigurationRefusal(failure!.status, queuePaused: reserved != null, cause: error, stackTrace: stackTrace);
+        rethrow;
+      }
+      if (sent && failure?.kind == DeliveryFailureKind.rejected) {
+        ErrorReporter.instance.report(
+          message: 'Event rejected: HTTP ${failure!.status}',
+          level: 'warning',
+          section: 'OutboxDispatcher',
+          stacktrace: stackTrace.toString(),
+          tags: const {'category': 'delivery', 'endpoint': 'event', 'outcome': 'rejected'},
+          cause: error,
+        );
         rethrow;
       }
       ErrorReporter.instance.report(

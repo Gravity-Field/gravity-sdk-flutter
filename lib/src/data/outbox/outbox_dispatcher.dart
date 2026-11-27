@@ -490,9 +490,20 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// Persists [entry] on behalf of the online path that is about to send it.
   /// Drains skip it until [release], [complete] or [discard]. Returns whether
   /// the entry reached storage. [precondition] works as for [enqueue].
-  Future<bool> reserve(OutboxEntry entry, {bool Function()? precondition}) async {
+  /// [onPersistenceFailure] runs only when the storage operation failed.
+  Future<bool> reserve(
+    OutboxEntry entry, {
+    bool Function()? precondition,
+    void Function()? onPersistenceFailure,
+  }) async {
     _inFlight.add(entry.id);
-    if (await _persist(entry, 'reserve', precondition: precondition)) return true;
+    final persisted = await _persist(
+      entry,
+      'reserve',
+      precondition: precondition,
+      onPersistenceFailure: onPersistenceFailure,
+    );
+    if (persisted) return true;
     _inFlight.remove(entry.id);
     return false;
   }
@@ -616,6 +627,16 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// The online send of a reserved entry succeeded.
   Future<void> complete(String id) => _forget(id, 'complete');
 
+  /// Summarizes a permanent rejection after an attempted queue write,
+  /// including one the storage failed to persist.
+  bool reportRejectedEntry(OutboxEntry entry, Object failure) {
+    final classified = classifyDeliveryFailure(failure, now: Clock.now());
+    if (classified.kind != DeliveryFailureKind.rejected) return false;
+    _dropped(entry);
+    _reportDrops('HTTP ${classified.status}', [entry], error: failure);
+    return true;
+  }
+
   /// The online send of a reserved entry failed permanently, or the event
   /// is no longer wanted. When [failure] is the server refusing the event
   /// (row 7) and the entry is still stored, its drop goes into a summary
@@ -623,15 +644,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// does not report the same failure again.
   Future<bool> discard(String id, {Object? failure}) async {
     final stored = _storedEntry(id);
-    var reported = false;
-    if (failure != null && stored != null) {
-      final classified = classifyDeliveryFailure(failure, now: Clock.now());
-      if (classified.kind == DeliveryFailureKind.rejected) {
-        _dropped(stored);
-        _reportDrops('HTTP ${classified.status}', [stored], error: failure);
-        reported = true;
-      }
-    }
+    final reported = failure != null && stored != null && reportRejectedEntry(stored, failure);
     await _forget(id, 'discard');
     return reported;
   }
@@ -649,7 +662,12 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// [maxPersistedBodyBytes] is not written (one warning per launch); a
   /// write the storage refuses is one error per launch, whichever step
   /// tried it.
-  Future<bool> _persist(OutboxEntry entry, String phase, {bool Function()? precondition}) async {
+  Future<bool> _persist(
+    OutboxEntry entry,
+    String phase, {
+    bool Function()? precondition,
+    void Function()? onPersistenceFailure,
+  }) async {
     final settings = _settings();
     if (!settings.enabled && !entry.isModalImpression) return false;
     final bytes = utf8.encode(jsonEncode(entry.body)).length;
@@ -681,6 +699,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
       if (dropped.isNotEmpty) _reportDrops('overflow', dropped);
       return !dropped.any((e) => e.id == entry.id);
     } catch (error, stackTrace) {
+      onPersistenceFailure?.call();
       _reportStoreError('persist', error, stackTrace, extra: {'phase': phase}, level: 'error');
       return false;
     }

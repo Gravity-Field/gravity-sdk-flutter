@@ -13,9 +13,41 @@ import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import '../support/outbox_disk.dart';
 import '../support/recording_server.dart' show deadLoopbackPort;
+
+class _ThrowingOutboxDisk extends InMemorySharedPreferencesStore {
+  _ThrowingOutboxDisk() : super.empty();
+
+  bool failNextWrite = false;
+  int entryWrites = 0;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (isOutboxEntryKey(key)) {
+      entryWrites++;
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw StateError('SharedPreferences entry write failed');
+      }
+    }
+    return super.setValue(valueType, key, value);
+  }
+}
+
+class _ClearThenFailEvent extends CustomEvent {
+  _ClearThenFailEvent(this.onSerialize) : super(type: 'local-failure', name: 'local-failure');
+
+  final void Function() onSerialize;
+
+  @override
+  Map<String, dynamic> toJson() {
+    onSerialize();
+    throw StateError('local event serialization failed');
+  }
+}
 
 /// A timer the test fires by hand.
 class _ManualTimer implements Timer {
@@ -51,6 +83,7 @@ class _Server {
       counts[path] = (counts[path] ?? 0) + 1;
       if (path == '/event') eventBodies.add(raw);
       final status = path == '/event' ? eventStatus : 200;
+      if (path == '/event') await holdEvent?.future;
       request.response.statusCode = status;
       if (path == '/event') eventHeaders.forEach(request.response.headers.set);
       request.response.headers.contentType = ContentType.json;
@@ -70,6 +103,7 @@ class _Server {
   final List<String> eventBodies = [];
   int eventStatus = 200;
   Map<String, String> eventHeaders = {};
+  Completer<void>? holdEvent;
 
   String get url => 'http://127.0.0.1:${_server.port}';
 
@@ -80,6 +114,7 @@ class _Server {
     eventBodies.clear();
     eventStatus = 200;
     eventHeaders = {};
+    holdEvent = null;
   }
 
   Future<void> close() => _server.close(force: true);
@@ -91,6 +126,8 @@ void main() {
   late _Server a;
   late _Server b;
   late int deadPort;
+  late _ThrowingOutboxDisk disk;
+  late SharedPreferencesStorePlatform originalPlatform;
   final sdk = GravitySDK.instance;
   final timers = <_ManualTimer>[];
   final sleeps = <Duration>[];
@@ -128,6 +165,9 @@ void main() {
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
+    originalPlatform = SharedPreferencesStorePlatform.instance;
+    disk = _ThrowingOutboxDisk();
+    SharedPreferencesStorePlatform.instance = disk;
     PackageInfo.setMockInitialValues(
       appName: 'online-event-test',
       packageName: 'ai.gravityfield.onlineeventtest',
@@ -163,9 +203,11 @@ void main() {
     OutboxDispatcher.timerFactory = originalTimerFactory;
     OutboxDispatcher.jitter = originalJitter;
     ErrorReporter.observer = null;
+    SharedPreferencesStorePlatform.instance = originalPlatform;
   });
 
   setUp(() async {
+    disk.failNextWrite = false;
     // Empties the queue and ends any pause the previous test left; a clear
     // keeps a server pause, so the test's clean slate is used.
     await outbox().clearAllForTests();
@@ -181,6 +223,7 @@ void main() {
     a.reset();
     b.reset();
     observed.clear();
+    disk.entryWrites = 0;
     newLaunchForReports();
     ErrorReporter.observer = (section, payload) => observed.add((section: section, payload: payload));
   });
@@ -429,6 +472,67 @@ void main() {
     }
   });
 
+  for (final status in [401, 422, 500]) {
+    test('clearQueue ignores an in-flight HTTP $status response without reporting it', () async {
+      a.eventStatus = status;
+      final hold = Completer<void>();
+      a.holdEvent = hold;
+      addTearDown(() {
+        if (!hold.isCompleted) hold.complete();
+      });
+      final pending = sdk.triggerEventNoShow(
+        events: [CustomEvent(type: 'cleared', name: 'cleared')],
+        pageContext: ctx(),
+      );
+      await waitFor(() => a.count('/event') == 1, 'the reserved online event must reach HTTP');
+      expect(await sdk.pendingDeliveries, 1);
+
+      await sdk.clearQueue();
+      hold.complete();
+      await pending;
+      await settled();
+
+      expect(await readDiskOutbox(), isEmpty);
+      expect(outbox().pause, OutboxPause.none);
+      expect(observed, isEmpty, reason: 'the cleared request no longer reports its HTTP response');
+    });
+  }
+
+  test('clearQueue still reports a TLS failure of the in-flight event', () async {
+    sdk.setOptions(proxyUrl: a.url.replaceFirst('http://', 'https://'));
+    var cleared = false;
+    Api.sleep = (_) async {
+      if (!cleared) {
+        cleared = true;
+        await sdk.clearQueue();
+      }
+    };
+    await event('cleared-tls');
+
+    expect(cleared, isTrue);
+    expect(await readDiskOutbox(), isEmpty);
+    expect(observed, hasLength(1));
+    expect(observed.single.section, 'Network.tls');
+    expect(observed.single.payload['level'], 'warning');
+  });
+
+  test('clearQueue still reports a local failure before the online request starts', () async {
+    Future<void>? clearing;
+    await sdk.triggerEventNoShow(
+      events: [_ClearThenFailEvent(() => clearing = sdk.clearQueue())],
+      pageContext: ctx(),
+    );
+    expect(clearing, isNotNull);
+    await clearing;
+    await settled();
+
+    expect(a.count('/event'), 0);
+    expect(await readDiskOutbox(), isEmpty);
+    expect(observed, hasLength(1));
+    expect(observed.single.payload['level'], 'error');
+    expect(observed.single.payload['message'], contains('local event serialization failed'));
+  });
+
   test('row 6 online: the queued event goes out after a proxyUrl change', () async {
     a.eventStatus = 404;
     await event('route');
@@ -474,16 +578,75 @@ void main() {
     expect(outbox().pause, OutboxPause.server);
   });
 
-  test('row 7 online: /event 422 is not queued', () async {
+  for (final status in [400, 413, 422]) {
+    test('row 7 online: a reserved /event rejected with $status produces a warning drop summary', () async {
+      a.eventStatus = status;
+      await event('EVENT_BODY_SECRET');
+
+      expect(a.count('/event'), 1);
+      expect(await sdk.pendingDeliveries, 0);
+      expect(outbox().pause, OutboxPause.none);
+      final summary = fromOutbox().single;
+      expect(summary.payload['message'], 'Outbox dropped 1 entries: HTTP $status');
+      expect(summary.payload['level'], 'warning');
+      expect(summary.payload['extra'], containsPair('count', 1));
+      expect(jsonEncode(summary.payload), isNot(contains('EVENT_BODY_SECRET')));
+      expect(observed.where((r) => r.section == 'GravityRepo.event'), isEmpty);
+    });
+
+    test('an online /event rejected with $status without the queue produces a warning without its body', () async {
+      sdk.offlineQueue = const OfflineQueueSettings(enabled: false);
+      addTearDown(() => sdk.offlineQueue = const OfflineQueueSettings());
+      a.eventStatus = status;
+      await event('EVENT_BODY_SECRET');
+
+      expect(a.count('/event'), 1);
+      expect(await readDiskOutbox(), isEmpty);
+      expect(outbox().pause, OutboxPause.none);
+      expect(observed, hasLength(1));
+      final report = observed.single.payload;
+      expect(report['message'], 'Event rejected: HTTP $status');
+      expect(report['level'], 'warning');
+      expect(report['extra'], containsPair('httpStatus', status));
+      expect(report['tags'], containsPair('outcome', 'rejected'));
+      expect(observed.single.section, 'OutboxDispatcher');
+      expect(report['tags'], containsPair('section', 'OutboxDispatcher'));
+      expect(report['tags'], containsPair('category', 'delivery'));
+      expect(report['tags'], containsPair('endpoint', 'event'));
+      expect(jsonEncode(report), isNot(contains('EVENT_BODY_SECRET')));
+    });
+  }
+
+  test('a 422 after a failed SharedPreferences write produces a queue drop summary', () async {
+    disk.failNextWrite = true;
     a.eventStatus = 422;
-    await event('bad');
+    await event('EVENT_BODY_SECRET');
+
+    expect(disk.entryWrites, 1, reason: 'persistence was attempted before the online request');
+    expect(a.count('/event'), 1);
+    expect(await readDiskOutbox(), isEmpty);
+    expect(observed.where((r) => '${r.payload['message']}'.startsWith('Event rejected:')), isEmpty);
+    final summary = observed.where((r) => r.payload['message'] == 'Outbox dropped 1 entries: HTTP 422');
+    expect(summary, hasLength(1));
+    expect(summary.single.payload['level'], 'warning');
+    expect(summary.single.payload['extra'], containsPair('count', 1));
+    expect(observed.where((r) => r.section == 'OutboxDispatcher.persist'), hasLength(1));
+    expect(jsonEncode(observed.map((r) => r.payload).toList()), isNot(contains('EVENT_BODY_SECRET')));
+  });
+
+  test('a rejected event too large to reserve is a warning even when the queue is enabled', () async {
+    a.eventStatus = 422;
+    await event('EVENT_BODY_SECRET_${'x' * 70000}');
 
     expect(a.count('/event'), 1);
-    expect(await sdk.pendingDeliveries, 0);
+    expect(await readDiskOutbox(), isEmpty);
+    expect(observed.map((r) => r.payload['message']), [
+      'Outbox entry too large to persist',
+      'Event rejected: HTTP 422',
+    ]);
+    expect(observed.map((r) => r.payload['level']), everyElement('warning'));
+    expect(jsonEncode(observed.map((r) => r.payload).toList()), isNot(contains('EVENT_BODY_SECRET')));
     expect(outbox().pause, OutboxPause.none);
-    final summary = fromOutbox().single;
-    expect(summary.payload['message'], 'Outbox dropped 1 entries: HTTP 422');
-    expect(observed.where((r) => r.section == 'GravityRepo.event'), isEmpty);
   });
 
   test('network failures still use the short retry', () async {
