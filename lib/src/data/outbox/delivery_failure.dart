@@ -18,8 +18,9 @@ enum DeliveryFailureKind {
   /// [DeliveryFailure.retryAfter].
   retryAfter,
 
-  /// The SDK is misconfigured for this server: 401, 403, 404, 407 or a
-  /// redirect (3xx).
+  /// A possible configuration refusal: 401, 403, 404, 407 or a redirect
+  /// (3xx). A repeated refusal after another event's delivery can instead
+  /// reject that entry alone.
   configuration,
 
   /// The server refused this request for good: any other 4xx.
@@ -37,6 +38,7 @@ class DeliveryFailure {
     this.status,
     this.retryAfter,
     this.isTls = false,
+    this.isOverload = false,
   });
 
   final DeliveryFailureKind kind;
@@ -52,6 +54,10 @@ class DeliveryFailure {
   /// [DeliveryFailureKind.network]; the caller reports it as a warning.
   final bool isTls;
 
+  /// Shared backpressure (408, 429 without Retry-After, 502/503/504 and
+  /// Cloudflare 520–527/530), rather than a possible failure of one event's body.
+  final bool isOverload;
+
   @override
   String toString() =>
       'DeliveryFailure($kind, status: $status, retryAfter: $retryAfter, '
@@ -63,6 +69,8 @@ const Duration minRetryAfter = Duration(seconds: 1);
 
 /// Longest pause a `Retry-After` header can ask for.
 const Duration maxRetryAfter = Duration(hours: 1);
+
+const _overloadStatuses = {408, 429, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530};
 
 /// Classifies [error] thrown while delivering a queued request. [now] is the
 /// moment the response arrived, used to resolve a `Retry-After` HTTP date.
@@ -101,7 +109,11 @@ DeliveryFailure classifyDeliveryFailure(Object error, {required DateTime now}) {
     }
   }
   if (retryClass == RetryClass.server) {
-    return DeliveryFailure(DeliveryFailureKind.server, status: status);
+    return DeliveryFailure(
+      DeliveryFailureKind.server,
+      status: status,
+      isOverload: _overloadStatuses.contains(status),
+    );
   }
   if (status == 401 ||
       status == 403 ||

@@ -242,7 +242,7 @@ void main() {
       await d.start();
       await d.reserve(entry('a'));
       disk.rejectWrites = 1;
-      await d.complete('a');
+      await d.complete('a', sentAt: Clock.now());
       expect(disk.entries, hasLength(1));
       await d.flush();
       expect(sent, isEmpty);

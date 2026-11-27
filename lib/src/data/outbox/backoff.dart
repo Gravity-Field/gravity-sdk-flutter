@@ -27,9 +27,8 @@ class Backoff {
   /// Longest server pause, jitter included.
   static const Duration serverCap = Duration(minutes: 30);
 
-  /// After 401, 403, 404, 407 or a redirect on `/event`: the SDK is set up
-  /// wrongly for the server, and only the app can fix that, so the whole
-  /// queue waits longer.
+  /// After 401, 403, 404, 407 or a redirect on `/event`, until another
+  /// event's delivery shows that a repeatedly refused entry can be dropped.
   static const List<Duration> configurationSchedule = [
     Duration(minutes: 1),
     Duration(minutes: 2),
@@ -41,6 +40,9 @@ class Backoff {
 
   /// Longest configuration pause, jitter included.
   static const Duration configurationCap = Duration(hours: 1);
+
+  /// How long another `/event` delivery is evidence of a working setup.
+  static const Duration evidenceWindow = Duration(minutes: 10);
 
   /// Delay for the given 0-based [level] of [schedule], capped at its last
   /// entry, with ±20% jitter driven by [random] in `[0, 1)`, then capped at

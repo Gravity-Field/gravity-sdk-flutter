@@ -255,13 +255,18 @@ void main() {
     // Clock.now moves on with each fired timer, by the pause it waited.
     var now = t0;
     Clock.now = () => now;
-    final d = dispatcher();
+    final d = OutboxDispatcher(
+      store: store,
+      sender: (e) async {
+        if (e.id == 'a') throw dio(DioExceptionType.badResponse, status: 503);
+        sent.add(e.id);
+      },
+      settings: () => const OfflineQueueSettings(),
+    );
     await d.start();
     // Eleven failures: the tenth comes before 24 hours have passed, so the
     // entry is kept; the eleventh, a day after the first, spends the budget.
-    failures.addAll(List.generate(11, (_) => dio(DioExceptionType.badResponse, status: 503)));
     await d.enqueue(entry('a'));
-    await d.enqueue(entry('b'));
     await pumpEventQueue();
 
     for (var i = 0; i < 9; i++) {
@@ -273,6 +278,7 @@ void main() {
     expect(now.difference(t0), lessThan(OutboxDispatcher.retryBudgetAge));
     expect(sent, isEmpty);
 
+    await d.enqueue(entry('b'));
     now = t0.add(OutboxDispatcher.retryBudgetAge);
     timers.last.fire();
     await pumpEventQueue();
@@ -747,7 +753,7 @@ void main() {
       final d = dispatcher();
       await d.start();
       await d.reserve(entry('a'));
-      await d.complete('a');
+      await d.complete('a', sentAt: Clock.now());
       expect(store.isEmpty, isTrue);
 
       await d.reserve(entry('b'));
@@ -804,7 +810,7 @@ void main() {
       await d.clear();
       expect(await disk(), isEmpty);
 
-      await d.complete('a');
+      await d.complete('a', sentAt: Clock.now());
       d.release('a');
       await settle();
       expect(sent, isEmpty);
@@ -853,7 +859,7 @@ void main() {
       prefs.hold!.complete();
       await Future.wait([reserving, clearing]);
       expect(store.isEmpty, isTrue);
-      await d.complete('b');
+      await d.complete('b', sentAt: Clock.now());
       await settle();
       expect(sent, isEmpty);
     });

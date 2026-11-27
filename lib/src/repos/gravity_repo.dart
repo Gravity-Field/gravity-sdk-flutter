@@ -375,6 +375,7 @@ class GravityRepo {
     OutboxEntry? failedReservation;
     String? capturedLifetime;
     String? capturedNamespace;
+    int? capturedConfiguration;
     // Until our own request is on the wire, any failure is someone else's
     // (the session request we waited for, storage) and says nothing about
     // this event: it must stay queued rather than be dropped as rejected.
@@ -399,6 +400,7 @@ class GravityRepo {
       // yields: initialize() may change it before the request is sent.
       final apiKey = GravitySDK.instance.apiKey;
       final section = GravitySDK.instance.section;
+      capturedConfiguration = outbox.configurationGeneration;
       capturedNamespace = queueNamespace(apiKey, section);
       frozen = await _api.buildEventBody(
         events,
@@ -471,6 +473,7 @@ class GravityRepo {
       }
 
       sent = true;
+      final sentAt = Clock.now();
       final response = await _api.postEventBody(
         body,
         apiKey: apiKey,
@@ -482,7 +485,12 @@ class GravityRepo {
         // unreadable and reported by the Api once per launch): the current
         // user stays, and the session is neither set up nor failed by it.
         _releaseSessionOwnership(ownership);
-        if (reserved != null) await outbox.complete(reserved.id);
+        await outbox.complete(
+          reserved?.id,
+          sentAt: sentAt,
+          epoch: epoch,
+          configurationGeneration: capturedConfiguration,
+        );
         return const CampaignIdsResponse(user: User());
       }
       await _finalizeSession(
@@ -491,7 +499,12 @@ class GravityRepo {
         ownership.completer,
         _hasUserIdentity(known) ? raisedGen : ownership.generation,
       );
-      if (reserved != null) await outbox.complete(reserved.id);
+      await outbox.complete(
+        reserved?.id,
+        sentAt: sentAt,
+        epoch: epoch,
+        configurationGeneration: capturedConfiguration,
+      );
       return response;
     } catch (error, stackTrace) {
       _handleSessionFailure(ownership.completer, error, stackTrace);
@@ -517,7 +530,13 @@ class GravityRepo {
       if (keep && reserved != null) {
         // Already on disk: it stays there even if the queue was switched off
         // meanwhile (disabled only stops sending, it never drops entries).
-        await outbox.release(reserved.id, failure: sent ? error : null, cause: error, stackTrace: stackTrace);
+        await outbox.release(
+          reserved.id,
+          failure: sent ? error : null,
+          cause: error,
+          stackTrace: stackTrace,
+          configurationGeneration: capturedConfiguration,
+        );
         queued = true;
       } else if (keep && frozen != null && GravitySDK.instance.offlineQueue.enabled) {
         // Built but never reserved (storage refused, or the queue was off at
@@ -525,9 +544,26 @@ class GravityRepo {
         // reserved one, so a server failure pauses the queue instead of
         // waking it. The epoch is checked inside the write, where a clear can
         // no longer slip past it.
-        final entry = _eventEntry(frozen, raisedAt, anonymousGeneration, capturedLifetime, capturedNamespace);
-        queued = await outbox.reserve(entry, precondition: () => outbox.epoch == epoch);
-        if (queued) await outbox.release(entry.id, failure: sent ? error : null, cause: error, stackTrace: stackTrace);
+        final entry = _eventEntry(
+          frozen,
+          raisedAt,
+          anonymousGeneration,
+          capturedLifetime,
+          capturedNamespace,
+        );
+        queued = await outbox.reserve(
+          entry,
+          precondition: () => outbox.epoch == epoch,
+        );
+        if (queued) {
+          await outbox.release(
+            entry.id,
+            failure: sent ? error : null,
+            cause: error,
+            stackTrace: stackTrace,
+            configurationGeneration: capturedConfiguration,
+          );
+        }
       } else if (reserved != null) {
         // A refusal (row 7) of a stored entry goes into the dispatcher's
         // drop summary; that is this failure's report.
@@ -583,6 +619,7 @@ class GravityRepo {
     DeliveryFailureKind.server,
     DeliveryFailureKind.retryAfter,
     DeliveryFailureKind.configuration,
+    DeliveryFailureKind.local,
   };
 
   /// The frozen body with the session identity resolved for this send.

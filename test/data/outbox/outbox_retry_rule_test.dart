@@ -365,7 +365,7 @@ void main() {
     d.didChangeAppLifecycleState(AppLifecycleState.resumed);
     await settle();
 
-    expect(delivered, ['a', 'b']);
+    expect(delivered, ['a', 'b'], reason: 'overload failures do not mark entries');
     expect(d.pause, OutboxPause.none);
     expect(timers, hasLength(1), reason: 'the pause is over: no new timer');
   });
@@ -824,7 +824,7 @@ void main() {
         await settle();
       }
 
-      expect(senderCalls, 7, reason: 'only the head is tried; b waits behind the pause');
+      expect(senderCalls, 7, reason: 'one probe per pause, unmarked entries first');
       expect(timers.map((t) => t.delay), const [
         Duration(minutes: 1),
         Duration(minutes: 2),
@@ -867,7 +867,7 @@ void main() {
       d.onConfigurationChanged();
       await settle();
 
-      expect(delivered, ['a', 'b']);
+      expect(delivered, ['b', 'a']);
       expect(d.pause, OutboxPause.none);
       expect(timers.single.isActive, isFalse);
     });
@@ -941,7 +941,7 @@ void main() {
     test('row 6: flushQueue and the timer lift the pause', () async {
       final d = await pausedBy(http(401));
       await d.flush();
-      expect(delivered, ['a', 'b']);
+      expect(delivered, ['b', 'a']);
       expect(d.pause, OutboxPause.none);
 
       failures.add(http(403));
@@ -951,7 +951,7 @@ void main() {
       expect(timers.last.delay, const Duration(minutes: 1), reason: 'a delivery restarted the ladder');
       timers.last.fire();
       await settle();
-      expect(delivered, ['a', 'b', 'c']);
+      expect(delivered, ['b', 'a', 'c']);
       expect(d.pause, OutboxPause.none);
     });
 

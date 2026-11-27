@@ -154,7 +154,7 @@ void main() {
 
       switch (phase) {
         case 'complete':
-          await d.complete('event');
+          await d.complete('event', sentAt: Clock.now());
         case 'discard':
           await d.discard('event');
         case 'clear':
