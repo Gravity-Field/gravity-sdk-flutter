@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "vectors": [
+    {
+      "id": "FORM-STEP-001",
+      "scenarioIds": [
+        "D5"
+      ],
+      "input": {
+        "deliveryMethod": "inline",
+        "step": 2
+      },
+      "expectedOutcome": {
+        "sourceOpen": true,
+        "editable": true,
+        "formEventsPerSubmit": 1,
+        "closeCallbacks": 0,
+        "preparationCalls": 0
+      }
+    },
+    {
+      "id": "FORM-STEP-002",
+      "scenarioIds": [
+        "D5"
+      ],
+      "input": {
+        "deliveryMethod": "json",
+        "step": 2
+      },
+      "expectedOutcome": {
+        "sourceOpen": true,
+        "editable": true,
+        "formEventsPerSubmit": 1,
+        "closeCallbacks": 0,
+        "preparationCalls": 0
+      }
+    },
+    {
+      "id": "FORM-STEP-003",
+      "scenarioIds": [
+        "D5"
+      ],
+      "input": {
+        "deliveryMethod": "unknown",
+        "step": 2
+      },
+      "expectedOutcome": {
+        "sourceOpen": true,
+        "editable": true,
+        "formEventsPerSubmit": 1,
+        "closeCallbacks": 0,
+        "preparationCalls": 0
+      }
+    },
+    {
+      "id": "FORM-STEP-004",
+      "scenarioIds": [
+        "D5"
+      ],
+      "input": {
+        "deliveryMethod": "modal",
+        "step": 99
+      },
+      "expectedOutcome": {
+        "sourceOpen": true,
+        "editable": true,
+        "formEventsPerSubmit": 1,
+        "closeCallbacks": 0,
+        "preparationCalls": 0
+      }
+    }
+  ]
+}

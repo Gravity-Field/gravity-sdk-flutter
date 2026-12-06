@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "vectors": [
+    {
+      "id": "FLUTTER-FORM-STEP-001",
+      "scenarioIds": [
+        "D5"
+      ],
+      "input": {
+        "deliveryMethod": "snackbar",
+        "step": 2,
+        "frameUI": true
+      },
+      "expectedOutcome": {
+        "sourceOpen": true,
+        "editable": true,
+        "formEventsPerSubmit": 1,
+        "closeCallbacks": 0,
+        "preparationCalls": 0
+      }
+    },
+    {
+      "id": "FLUTTER-FORM-STEP-002",
+      "scenarioIds": [
+        "D5"
+      ],
+      "input": {
+        "deliveryMethod": "snackbar",
+        "step": 2,
+        "templateSystemName": "unknown",
+        "frameUI": true
+      },
+      "expectedOutcome": {
+        "sourceOpen": true,
+        "editable": true,
+        "formEventsPerSubmit": 1,
+        "closeCallbacks": 0,
+        "preparationCalls": 0
+      }
+    },
+    {
+      "id": "FLUTTER-FORM-STEP-003",
+      "scenarioIds": [
+        "D5"
+      ],
+      "input": {
+        "deliveryMethod": "snackbar",
+        "step": 2,
+        "templateSystemName": "snackbar-1",
+        "frameUI": false
+      },
+      "expectedOutcome": {
+        "sourceOpen": true,
+        "editable": true,
+        "formEventsPerSubmit": 1,
+        "closeCallbacks": 0,
+        "preparationCalls": 0
+      }
+    },
+    {
+      "id": "FLUTTER-FORM-STEP-004",
+      "scenarioIds": [
+        "D5"
+      ],
+      "input": {
+        "deliveryMethod": "tooltip",
+        "step": 2
+      },
+      "expectedOutcome": {
+        "sourceOpen": true,
+        "editable": true,
+        "formEventsPerSubmit": 1,
+        "closeCallbacks": 0,
+        "preparationCalls": 0
+      }
+    }
+  ]
+}

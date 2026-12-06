@@ -146,6 +146,7 @@ class SubmitExecutor {
             currentContent: content,
             campaign: campaign,
             session: session,
+            formEffect: true,
           );
       }
       if (terminal && index < effects.length - 1) {

@@ -1242,6 +1242,7 @@ class GravitySDK {
     required Campaign campaign,
     FormSession? session,
     ModalImpression? impression,
+    bool formEffect = false,
   }) {
     if (!context.mounted) return;
 
@@ -1274,6 +1275,27 @@ class GravitySDK {
         'open_step: tooltip step ${onClick.step} is not supported (no anchor selector)',
       );
       return;
+    }
+
+    if (formEffect) {
+      final method = stepContent.deliveryMethod;
+      final unsupportedMethod =
+          method != DeliveryMethod.modal &&
+          method != DeliveryMethod.bottomSheet &&
+          method != DeliveryMethod.fullScreen &&
+          method != DeliveryMethod.snackBar;
+      final invalidSnackbar =
+          method == DeliveryMethod.snackBar &&
+          (stepContent.templateSystemName == null ||
+              stepContent.templateSystemName == TemplateSystemName.unknown ||
+              stepContent.variables.frameUI == null);
+      if (unsupportedMethod || invalidSnackbar) {
+        talker.warning(
+          'open_step: step ${onClick.step} (${method.name}) cannot be shown '
+          'from a form; the form stays open',
+        );
+        return;
+      }
     }
 
     final presentationContext = Navigator.of(context).context;
