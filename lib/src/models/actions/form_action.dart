@@ -33,7 +33,7 @@ class FormEffect {
         return FormEffect(
           effect: FormEffectType.openUrl,
           url: url,
-          urlType: json['type'] == 'webview' ? FollowUrlType.webview : FollowUrlType.browser,
+          urlType: decodeFollowUrlType(json['type']),
         );
       case 'open_deeplink':
         final deeplink = json['deeplink'];
