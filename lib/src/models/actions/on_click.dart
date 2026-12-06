@@ -5,7 +5,7 @@ import 'action.dart';
 import 'follow_url_type.dart';
 import 'form_action.dart';
 
-export 'follow_url_type.dart';
+export 'follow_url_type.dart' show FollowUrlType;
 
 part 'on_click.g.dart';
 
@@ -17,10 +17,7 @@ class OnClick {
   final int? step;
   final String? url;
   final String? deeplink;
-  @JsonKey(
-    defaultValue: FollowUrlType.browser,
-    unknownEnumValue: FollowUrlType.browser,
-  )
+  @JsonKey(fromJson: decodeFollowUrlType)
   final FollowUrlType type;
   final bool closeOnClick;
   @JsonKey(includeFromJson: false, includeToJson: false)
