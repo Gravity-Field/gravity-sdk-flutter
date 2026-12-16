@@ -1,0 +1,479 @@
+{
+  "schemaVersion": 1,
+  "feature": "tooltipParsing",
+  "vectors": [
+    {
+      "id": "C-P001",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {},
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 8,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 16,
+            "height": 8,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P002",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "positioning": {}
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 8,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 16,
+            "height": 8,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P003",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "arrowSize": 12
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 12,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 24,
+            "height": 12,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P004",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "arrowSize": 12
+        },
+        "frameUI": {
+          "arrow": {
+            "width": 20
+          }
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 12,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 20,
+            "height": 12,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P005",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "position": "bogus",
+          "arrowPosition": {},
+          "dismissOnTapOutside": "false",
+          "showBackdrop": 1
+        },
+        "positioning": {
+          "direction": "auto",
+          "alignment": "bogus",
+          "allowFlip": "false"
+        },
+        "frameUI": {
+          "arrow": {
+            "alignment": "bogus"
+          }
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 8,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 16,
+            "height": 8,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P006",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": [],
+        "positioning": "bad",
+        "frameUI": {
+          "arrow": false
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 8,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 16,
+            "height": 8,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P007",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "distanceFromAnchor": "8px",
+          "arrowSize": "12",
+          "maxWidth": "320px"
+        },
+        "positioning": {
+          "offset": "4px"
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 12,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 320,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 4,
+          "allowFlip": true,
+          "arrow": {
+            "width": 24,
+            "height": 12,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P008",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "distanceFromAnchor": -1,
+          "arrowSize": 0,
+          "maxWidth": 0,
+          "autoDismissSeconds": -2
+        },
+        "frameUI": {
+          "arrow": {
+            "width": -1,
+            "height": 0
+          }
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 8,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 16,
+            "height": 8,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P009",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "distanceFromAnchor": 0,
+          "autoDismissSeconds": 0
+        },
+        "positioning": {
+          "offset": 0
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 0,
+          "arrowSize": 8,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 0,
+          "allowFlip": true,
+          "arrow": {
+            "width": 16,
+            "height": 8,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P010",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "autoDismissSeconds": 0.25,
+          "maxWidth": -1
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 8,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0.25,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 16,
+            "height": 8,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P011",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "arrowSize": "NaN",
+          "maxWidth": "Infinity",
+          "autoDismissSeconds": "NaN"
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 8,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 16,
+            "height": 8,
+            "alignment": "center",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    },
+    {
+      "id": "C-P012",
+      "scenarioIds": [
+        "C-009"
+      ],
+      "input": {
+        "tooltipConfig": {
+          "arrowSize": 12
+        },
+        "frameUI": {
+          "arrow": {
+            "height": 6,
+            "alignment": "end"
+          }
+        }
+      },
+      "expectedOutcome": {
+        "effective": {
+          "position": "auto",
+          "arrowPosition": "center",
+          "distanceFromAnchor": 8,
+          "arrowSize": 12,
+          "dismissOnTapOutside": true,
+          "autoDismissSeconds": 0,
+          "showBackdrop": false,
+          "backdropColor": "#0000004d",
+          "maxWidth": 280,
+          "effectivePosition": "bottom",
+          "effectiveAlignment": "center",
+          "effectiveOffset": 8,
+          "allowFlip": true,
+          "arrow": {
+            "width": 24,
+            "height": 6,
+            "alignment": "end",
+            "color": null
+          }
+        },
+        "contentPreserved": true,
+        "batchFails": false
+      }
+    }
+  ]
+}

@@ -18,7 +18,9 @@ class Variables {
   final ContentAction? onVisibleImpression;
   final ContentAction? onClose;
   final int? index;
+  @JsonKey(fromJson: TooltipConfig.tryParse)
   final TooltipConfig? tooltipConfig;
+  @JsonKey(fromJson: TooltipPositioning.tryParse)
   final TooltipPositioning? positioning;
 
   /// Raw `variables` object exactly as it arrived from the server, including
@@ -40,8 +42,8 @@ class Variables {
     this.positioning,
     Map<String, dynamic>? raw,
   }) : raw = raw == null
-            ? const <String, dynamic>{}
-            : Map<String, dynamic>.unmodifiable(raw);
+           ? const <String, dynamic>{}
+           : Map<String, dynamic>.unmodifiable(raw);
 
   /// Reads an arbitrary `variables` key, e.g. `variables['my-selector']`.
   Object? operator [](String key) => raw[key];

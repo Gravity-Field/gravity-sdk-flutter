@@ -5,6 +5,7 @@ class PresentationRequest {
   const PresentationRequest(this.sequence, this.generation, this.screen);
   final int sequence;
   final int generation;
+
   /// Null for anchors, whose relevance comes from their host route.
   final int? screen;
 }
@@ -46,11 +47,13 @@ class InAppPresentationGate {
     if (_generation == generation) return;
     _generation = generation;
     _attached.clear();
+    _held.clear();
     _pending.removeWhere((_, reservation) => !_visible.contains(reservation));
     _location = null;
   }
 
-  InAppPresentationGate({DateTime Function()? now}) : _now = now ?? (() => Clock.now());
+  InAppPresentationGate({DateTime Function()? now})
+    : _now = now ?? (() => Clock.now());
   final DateTime Function() _now;
   int _sequence = 0;
   int _generation = -1;
@@ -60,6 +63,7 @@ class InAppPresentationGate {
   final _visible = <PresentationReservation>{};
   // Attachment starts before WRIMP and ends only on close or user change.
   final _attached = <PresentationReservation>{};
+  final _held = <PresentationReservation>{};
   final _confirmedThrough = <(String, String), int>{};
 
   PresentationRequest beginRequest(
@@ -93,14 +97,20 @@ class InAppPresentationGate {
     PresentationRequest request, {
     bool deliveryPending = false,
   }) {
-    _pending.removeWhere((_, value) =>
-        !_attached.contains(value) && !value.expiresAt.isAfter(_now()));
+    _pending.removeWhere(
+      (_, value) =>
+          !_attached.contains(value) &&
+          !_held.contains(value) &&
+          !value.expiresAt.isAfter(_now()),
+    );
     _visible.removeWhere((value) => !_pending.containsValue(value));
     final key = (scope, campaignId);
     if (!isCurrent(request) ||
         deliveryPending ||
         _pending.containsKey(key) ||
-        _attached.any((value) => value.scope == scope && value.campaignId == campaignId) ||
+        _attached.any(
+          (value) => value.scope == scope && value.campaignId == campaignId,
+        ) ||
         request.sequence <= (_confirmedThrough[key] ?? 0)) {
       return null;
     }
@@ -118,7 +128,8 @@ class InAppPresentationGate {
 
   bool owns(PresentationReservation reservation) =>
       (isCurrent(reservation) ||
-          (reservation.generation == _generation && _attached.contains(reservation))) &&
+          (reservation.generation == _generation &&
+              _attached.contains(reservation))) &&
       identical(
         _pending[(reservation.scope, reservation.campaignId)],
         reservation,
@@ -126,12 +137,18 @@ class InAppPresentationGate {
 
   void attached(PresentationReservation reservation) {
     if (owns(reservation)) {
+      _held.remove(reservation);
       _attached.add(reservation);
     }
   }
 
   void detached(PresentationReservation reservation) {
     _attached.remove(reservation);
+    _held.remove(reservation);
+  }
+
+  void hold(PresentationReservation reservation) {
+    if (owns(reservation)) _held.add(reservation);
   }
 
   void visible(PresentationReservation reservation) {
@@ -146,6 +163,7 @@ class InAppPresentationGate {
 
   void cancel(PresentationReservation reservation) {
     _attached.remove(reservation);
+    _held.remove(reservation);
     _visible.remove(reservation);
     final key = (reservation.scope, reservation.campaignId);
     if (identical(_pending[key], reservation)) _pending.remove(key);
@@ -156,11 +174,19 @@ class InAppPresentationGate {
     _confirmedThrough[key] = _sequence;
     // An older delivery must not release an already visible newer opening.
     // Unshown work started before this ack is stale, even after bridge expiry.
-    if (token == null || _pending[key]?.token == token || !_visible.contains(_pending[key])) {
-      _visible.remove(_pending.remove(key));
+    if (token == null ||
+        _pending[key]?.token == token ||
+        (!_visible.contains(_pending[key]) && !_held.contains(_pending[key]))) {
+      final removed = _pending.remove(key);
+      _visible.remove(removed);
+      _held.remove(removed);
     }
     if (_confirmedThrough.length > 512) {
-      _confirmedThrough.remove(_confirmedThrough.entries.reduce((a, b) => a.value <= b.value ? a : b).key);
+      _confirmedThrough.remove(
+        _confirmedThrough.entries
+            .reduce((a, b) => a.value <= b.value ? a : b)
+            .key,
+      );
     }
   }
 }

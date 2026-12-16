@@ -40,18 +40,34 @@ class ContentEventsService {
             .toSet()
             .toList() ??
         <String>[];
-    final attachedSnackbar = reservation != null && content.deliveryMethod == DeliveryMethod.snackBar;
+    final attachedSnackbar =
+        reservation != null &&
+        (content.deliveryMethod == DeliveryMethod.snackBar ||
+            content.deliveryMethod == DeliveryMethod.tooltip);
     return ModalImpression(
-      onAttached: attachedSnackbar ? () => InAppPresentationGate.instance.attached(reservation) : null,
-      onDetached: attachedSnackbar ? () => InAppPresentationGate.instance.detached(reservation) : null,
+      onWaiting: reservation == null
+          ? null
+          : () => InAppPresentationGate.instance.hold(reservation),
+      onAttached: attachedSnackbar
+          ? () => InAppPresentationGate.instance.attached(reservation)
+          : null,
+      onDetached: attachedSnackbar
+          ? () => InAppPresentationGate.instance.detached(reservation)
+          : null,
       isValid: isValid,
-      isValidWhileAttached: content.deliveryMethod == DeliveryMethod.snackBar
+      isValidWhileAttached:
+          (content.deliveryMethod == DeliveryMethod.snackBar ||
+              content.deliveryMethod == DeliveryMethod.tooltip)
           ? () => identity == IdentityVersion.current
           : null,
-      onUnshownClose: reservation == null ? null : () => InAppPresentationGate.instance.cancel(reservation),
+      onUnshownClose: reservation == null
+          ? null
+          : () => InAppPresentationGate.instance.cancel(reservation),
       onVisible: () async {
         try {
-          if (reservation != null) InAppPresentationGate.instance.visible(reservation);
+          if (reservation != null) {
+            InAppPresentationGate.instance.visible(reservation);
+          }
           if (urls.isEmpty) {
             ErrorReporter.instance.report(
               message: 'Modal visible_impression has no tracking URLs',
@@ -194,7 +210,9 @@ class ContentEventsService {
       // Unknown actions must not match unknown event types such as `click`.
       if (action.action == Action.unknown) return;
 
-      final event = content.events?.firstWhereOrNull((event) => event.type == action.action);
+      final event = content.events?.firstWhereOrNull(
+        (event) => event.type == action.action,
+      );
 
       if (event == null) return;
 
@@ -206,7 +224,10 @@ class ContentEventsService {
         final event = switch (action.action) {
           Action.load => ContentLoadEvent(content, campaign),
           Action.impression => ContentImpressionEvent(content, campaign),
-          Action.visibleImpression => ContentVisibleImpressionEvent(content, campaign),
+          Action.visibleImpression => ContentVisibleImpressionEvent(
+            content,
+            campaign,
+          ),
           Action.close => ContentCloseEvent(content, campaign),
           _ => null,
         };

@@ -16,6 +16,7 @@ class FrameUI {
   final Close? close;
   @JsonKey(fromJson: _paramsFromJson)
   final FrameParams? params;
+  @JsonKey(fromJson: Arrow.tryParse)
   final Arrow? arrow;
   @JsonKey(includeFromJson: false, includeToJson: false)
   final DragHandle? dragHandle;

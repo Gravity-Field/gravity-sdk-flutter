@@ -34,7 +34,17 @@ class Arrow {
     this.alignment,
   });
 
-  factory Arrow.fromJson(Map<String, dynamic> json) => _$ArrowFromJson(json);
+  factory Arrow.fromJson(Map<String, dynamic> json) => _$ArrowFromJson({
+    ...json,
+    'width': ParseUtils.finiteDimension(json['width'], positive: true),
+    'height': ParseUtils.finiteDimension(json['height'], positive: true),
+    'alignment': ['start', 'center', 'end'].contains(json['alignment'])
+        ? json['alignment']
+        : null,
+  });
+
+  static Arrow? tryParse(Object? value) =>
+      value is Map<String, dynamic> ? Arrow.fromJson(value) : null;
 
   double get effectiveWidth => width ?? 16.0;
   double get effectiveHeight => height ?? 8.0;

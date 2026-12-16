@@ -4,6 +4,14 @@ import 'package:talker/talker.dart' as talker_lib;
 
 talker_lib.Talker get talker => LoggerManager.instance.talker;
 
+void logPresentationLockSkip(String campaignId) {
+  if (LoggerManager.instance.isInitialized) {
+    talker.info(
+      'Presentation is locked, skipped content for campaign $campaignId',
+    );
+  }
+}
+
 class LoggerManager {
   LoggerManager._();
 

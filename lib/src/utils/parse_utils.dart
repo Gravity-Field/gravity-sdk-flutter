@@ -126,6 +126,16 @@ class ParseUtils {
     return int.parse(negative ? '-$integer' : integer);
   }
 
+  static double? finiteDimension(Object? value, {bool positive = false}) {
+    final number = parseDimension(value);
+    if (number == null ||
+        !number.isFinite ||
+        (positive ? number <= 0 : number < 0)) {
+      return null;
+    }
+    return number;
+  }
+
   static Color parseNonNullableColorBlack(Object? color) {
     return parseColor(color) ?? Colors.black;
   }

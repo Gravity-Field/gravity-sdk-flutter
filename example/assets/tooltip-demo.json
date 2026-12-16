@@ -1,0 +1,141 @@
+{
+  "campaign": {
+    "selector": "local",
+    "payload": [
+      {
+        "campaignId": "local",
+        "experienceId": "local",
+        "variationId": "local",
+        "decisionId": "local",
+        "contents": [
+          {
+            "contentId": "local",
+            "deliveryMethod": "tooltip",
+            "contentType": "native",
+            "variables": {
+              "frameUI": {
+                "container": {
+                  "style": {
+                    "backgroundColor": "#FFFFFF",
+                    "outlineColor": "#444444",
+                    "cornerRadius": 8,
+                    "padding": {
+                      "left": 12,
+                      "right": 12,
+                      "top": 10,
+                      "bottom": 10
+                    }
+                  }
+                },
+                "arrow": {
+                  "width": 16,
+                  "height": 8
+                }
+              },
+              "elements": [
+                {
+                  "type": "text",
+                  "text": "Local tooltip",
+                  "style": {
+                    "fontSize": 16,
+                    "color": "#222222"
+                  }
+                }
+              ],
+              "onImpression": {
+                "action": "impression"
+              },
+              "onVisibleImpression": {
+                "action": "visible_impression"
+              },
+              "onClose": {
+                "action": "close"
+              }
+            },
+            "events": [
+              {
+                "type": "impression",
+                "urls": []
+              },
+              {
+                "type": "visible_impression",
+                "urls": []
+              },
+              {
+                "type": "close",
+                "urls": []
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "cases": {
+    "edges": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": true
+      }
+    },
+    "long": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": true
+      },
+      "text": "Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. Long tooltip text. Words wrap at the configured width. Scroll inside this body to read every line. "
+    },
+    "scroll": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": false
+      }
+    },
+    "remove": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": false
+      }
+    },
+    "rotate": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": false
+      }
+    },
+    "duplicates": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": false
+      },
+      "positioning": {
+        "direction": "top",
+        "alignment": "center",
+        "offset": 8,
+        "allowFlip": true
+      }
+    },
+    "backdrop": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": true,
+        "showBackdrop": true
+      }
+    },
+    "body": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": true,
+        "autoDismissSeconds": 8
+      }
+    },
+    "rtl": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": true
+      },
+      "positioning": {
+        "direction": "bottom",
+        "alignment": "start",
+        "offset": 8,
+        "allowFlip": true
+      }
+    },
+    "lock": {
+      "tooltipConfig": {
+        "dismissOnTapOutside": true
+      }
+    }
+  }
+}

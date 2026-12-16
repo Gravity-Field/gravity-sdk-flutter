@@ -43,10 +43,26 @@ class TooltipPositioning {
   });
 
   factory TooltipPositioning.fromJson(Map<String, dynamic> json) =>
-      _$TooltipPositioningFromJson(json);
+      _$TooltipPositioningFromJson({
+        ...json,
+        'direction':
+            ['top', 'bottom', 'left', 'right'].contains(json['direction'])
+            ? json['direction']
+            : null,
+        'alignment': ['start', 'center', 'end'].contains(json['alignment'])
+            ? json['alignment']
+            : null,
+        'offset': ParseUtils.finiteDimension(json['offset']),
+        'allowFlip': json['allowFlip'] is bool ? json['allowFlip'] : null,
+      });
 
-  TooltipDirection get effectiveDirection => direction ?? TooltipDirection.bottom;
-  TooltipAlignment get effectiveAlignment => alignment ?? TooltipAlignment.center;
-  double get effectiveOffset => offset ?? 8.0;
+  static TooltipPositioning? tryParse(Object? value) =>
+      value is Map<String, dynamic> ? TooltipPositioning.fromJson(value) : null;
+
+  TooltipDirection get effectiveDirection =>
+      direction ?? TooltipDirection.bottom;
+  TooltipAlignment get effectiveAlignment =>
+      alignment ?? TooltipAlignment.center;
+  double get effectiveOffset => ParseUtils.finiteDimension(offset) ?? 8.0;
   bool get effectiveAllowFlip => allowFlip ?? true;
 }

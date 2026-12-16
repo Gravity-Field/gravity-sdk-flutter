@@ -12,7 +12,5 @@ FrameUI _$FrameUIFromJson(Map<String, dynamic> json) => FrameUI(
       ? null
       : Close.fromJson(json['close'] as Map<String, dynamic>),
   params: _paramsFromJson(json['params']),
-  arrow: json['arrow'] == null
-      ? null
-      : Arrow.fromJson(json['arrow'] as Map<String, dynamic>),
+  arrow: Arrow.tryParse(json['arrow']),
 );

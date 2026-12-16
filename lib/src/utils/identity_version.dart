@@ -8,5 +8,14 @@ class IdentityVersion {
 
   static int get current => _current;
 
-  static void bump() => _current++;
+  static final _listeners = <void Function()>{};
+  static void addListener(void Function() listener) => _listeners.add(listener);
+  static void removeListener(void Function() listener) =>
+      _listeners.remove(listener);
+  static void bump() {
+    _current++;
+    for (final listener in List.of(_listeners)) {
+      listener();
+    }
+  }
 }

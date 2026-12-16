@@ -1,6 +1,7 @@
 import 'package:collection/collection.dart' show mergeSort;
 import 'utils/in_app_presentation_gate.dart';
 import 'utils/modal_impression.dart';
+import 'utils/in_app_dismissal.dart';
 import 'package:flutter/material.dart' hide Action;
 import 'package:gravity_sdk/src/models/internal/delivery_type.dart';
 import 'package:gravity_sdk/src/models/internal/template_system_name.dart';
@@ -125,7 +126,8 @@ class GravitySDK {
   }) async {
     offlineQueue.validate();
     IdentityVersion.bump();
-    final queueChanged = !_initializedOnce || apiKey != this.apiKey || section != this.section;
+    final queueChanged =
+        !_initializedOnce || apiKey != this.apiKey || section != this.section;
     _initializedOnce = true;
     this.apiKey = apiKey;
     this.section = section;
@@ -330,7 +332,11 @@ class GravitySDK {
   Future<void> restoreUserId(String uid) async {
     final restored = uid.trim();
     if (restored.isEmpty) {
-      throw ArgumentError.value(uid, 'uid', 'must not be empty or whitespace-only');
+      throw ArgumentError.value(
+        uid,
+        'uid',
+        'must not be empty or whitespace-only',
+      );
     }
     user = null;
     IdentityVersion.bump();
@@ -345,15 +351,16 @@ class GravitySDK {
   bool get isPresentationLocked => _isPresentationLocked;
 
   /// Temporarily prevents the SDK from auto-presenting in-app campaign
-  /// content from [trackView] and [triggerEvent], e.g. while the app is
+  /// content from [trackView], [triggerEvent] and [fetchAnchorContent]
+  /// (including GravityAnchor), e.g. while the app is
   /// showing its own dialog, onboarding or paywall.
   ///
-  /// While locked, content is still loaded and resolved but not shown — the
-  /// choose request and contentLoaded events are sent. Modal WRIMP and
+  /// While locked, trackView/triggerEvent content is loaded but not shown.
+  /// Anchor /choose requests wait until unlock and at least 50% visibility.
+  /// Modal WRIMP and
   /// its frequency cap are recorded only if window content actually appears. Already
   /// presented content is not dismissed, and the other presentation paths are
-  /// not gated: [fetchAnchorContent] (including auto-fetch from GravityAnchor),
-  /// step navigation of open content, and the noShow/getContentBy* APIs.
+  /// not gated: step navigation of open content and the noShow/getContentBy* APIs.
   ///
   /// The lock is in-memory only and resets on process restart; persist and
   /// restore it in the app if it must survive restarts. Safe to call
@@ -367,14 +374,18 @@ class GravitySDK {
   }
 
   /// Allows in-app campaign presentation again for subsequent [trackView] and
-  /// [triggerEvent] calls. Content skipped while locked is not shown
-  /// retroactively. Safe to call repeatedly.
+  /// [triggerEvent] calls. Their skipped content is not replayed. A pending
+  /// anchor requests once when it is still registered and at least 50% visible.
+  /// Safe to call repeatedly.
   void unlockPresentation() {
     _isPresentationLocked = false;
     _logPresentationLock(
       'Presentation unlock called, presentation is now unlocked',
     );
     _presentationLockListener?.call(false);
+    if (!_isPresentationLocked) {
+      AnchorRegistry.instance.resumeDeferredRequests();
+    }
   }
 
   /// Sets a listener invoked with the new lock state on every
@@ -396,9 +407,7 @@ class GravitySDK {
   // iOS/Android SDKs and between trackView and triggerEvent.
   bool _skipIfPresentationLocked(String campaignId) {
     if (!_isPresentationLocked) return false;
-    _logPresentationLock(
-      'Presentation is locked, skipped content for campaign $campaignId',
-    );
+    logPresentationLockSkip(campaignId);
     return true;
   }
 
@@ -440,7 +449,11 @@ class GravitySDK {
         options: options,
       );
 
-      if (response.campaigns.isEmpty || !context.mounted || _isStale(startedAt)) return;
+      if (response.campaigns.isEmpty ||
+          !context.mounted ||
+          _isStale(startedAt)) {
+        return;
+      }
 
       final resolved = await _resolveHighestPriority<ContentResponse>(
         campaigns: response.campaigns,
@@ -481,7 +494,10 @@ class GravitySDK {
       }
 
       if (!context.mounted ||
-          _isStale(startedAt, extra: Duration(milliseconds: campaignIdObj.delayTime))) {
+          _isStale(
+            startedAt,
+            extra: Duration(milliseconds: campaignIdObj.delayTime),
+          )) {
         return;
       }
 
@@ -501,13 +517,15 @@ class GravitySDK {
           root.deliveryMethod == DeliveryMethod.modal ||
           root.deliveryMethod == DeliveryMethod.bottomSheet ||
           root.deliveryMethod == DeliveryMethod.fullScreen ||
-          root.deliveryMethod == DeliveryMethod.snackBar;
+          root.deliveryMethod == DeliveryMethod.snackBar ||
+          root.deliveryMethod == DeliveryMethod.tooltip;
       final impression = tracksAppearance
           ? ContentEventsService.instance.createModalImpression(
               content: root,
               campaign: campaign,
               reservation: reservation,
-              isValid: () => ticket.isSameUser && _presentationGate.owns(reservation!),
+              isValid: () =>
+                  ticket.isSameUser && _presentationGate.owns(reservation!),
             )
           : null;
       handedOff = tracksAppearance;
@@ -527,12 +545,45 @@ class GravitySDK {
     }
   }
 
+  void _deferAnchorRequest(
+    BuildContext context,
+    String selector,
+    PageContext? pageContext,
+    AnchorData? owner,
+  ) {
+    if (owner == null) return;
+    AnchorRegistry.instance.deferRequest(selector, owner, () {
+      if (context.mounted) {
+        fetchAnchorContent(
+          context: context,
+          selector: selector,
+          pageContext: pageContext,
+        );
+      }
+    });
+  }
+
   Future<void> fetchAnchorContent({
     required BuildContext context,
     required String selector,
     PageContext? pageContext,
   }) async {
     _checkIsInitialized();
+    final anchorOwner = AnchorRegistry.instance.requestOwner(selector, context);
+    if (_isPresentationLocked) {
+      _deferAnchorRequest(context, selector, pageContext, anchorOwner);
+      return;
+    }
+    final requestIdentity = IdentityVersion.current;
+    anchorOwner?.requestedIdentity = requestIdentity;
+    if (anchorOwner != null) {
+      AnchorRegistry.instance.noteRequest(
+        selector,
+        anchorOwner,
+        IdentityVersion.current,
+      );
+    }
+    final screenContext = ModalRoute.of(context)?.subtreeContext;
     final ticket = _PresentationTicket.take(context);
     final request = _presentationGate.currentRequest(IdentityVersion.current);
     PresentationReservation? reservation;
@@ -550,15 +601,23 @@ class GravitySDK {
         contentSetting: contentSettings,
       );
 
-      if (!context.mounted) return;
+      final deliveryContext = context.mounted
+          ? context
+          : AnchorRegistry.instance
+                    .bindingOwner(selector, anchorOwner, requestIdentity)
+                    ?.key
+                    .currentContext ??
+                (screenContext?.mounted == true ? screenContext : null);
+      if (deliveryContext == null || !deliveryContext.mounted) return;
+      if (!context.mounted && !ticket._topsUnchanged(deliveryContext)) return;
 
       // Unlike trackView and triggerEvent, which the app calls again on its
       // next screen or event, an anchor asks once for as long as it stays
       // mounted: if only the user changed, ask again for the new one, or
       // their tooltip would never come.
-      if (_shouldAskAgainForNewUser(ticket, context)) {
+      if (_shouldAskAgainForNewUser(ticket, deliveryContext)) {
         return await fetchAnchorContent(
-          context: context,
+          context: deliveryContext,
           selector: selector,
           pageContext: pageContext,
         );
@@ -566,24 +625,54 @@ class GravitySDK {
 
       final campaign = response.data.firstOrNull;
       if (campaign == null) return;
-      if (_skipIfNoLongerRelevant(ticket, context, campaign.payload.firstOrNull?.campaignId ?? selector)) return;
-
       final content = resolveRootContent(
         campaign.payload.firstOrNull?.contents ?? const [],
       );
       if (content == null) return;
+      final tooltipResponse = content.deliveryMethod == DeliveryMethod.tooltip;
+      if ((!ticket.isSameUser || !tooltipResponse) &&
+          _skipIfNoLongerRelevant(
+            ticket,
+            deliveryContext,
+            campaign.payload.firstOrNull?.campaignId ?? selector,
+          )) {
+        return;
+      }
+      if (_skipIfPresentationLocked(
+        campaign.payload.firstOrNull?.campaignId ?? selector,
+      )) {
+        _deferAnchorRequest(
+          deliveryContext,
+          selector,
+          pageContext,
+          anchorOwner,
+        );
+        return;
+      }
 
       final tracksAppearance =
           content.deliveryMethod == DeliveryMethod.modal ||
           content.deliveryMethod == DeliveryMethod.bottomSheet ||
           content.deliveryMethod == DeliveryMethod.fullScreen ||
-          content.deliveryMethod == DeliveryMethod.snackBar;
+          content.deliveryMethod == DeliveryMethod.snackBar ||
+          content.deliveryMethod == DeliveryMethod.tooltip;
       ModalImpression? impression;
       if (tracksAppearance) {
         await GravityRepo.instance.outbox.load();
-        if (!context.mounted ||
+        if (!deliveryContext.mounted ||
             !ticket.isSameUser ||
-            !ticket.isSameScreen(context)) {
+            (!tooltipResponse && !ticket.isSameScreen(deliveryContext))) {
+          return;
+        }
+        if (_skipIfPresentationLocked(
+          campaign.payload.firstOrNull?.campaignId ?? selector,
+        )) {
+          _deferAnchorRequest(
+            deliveryContext,
+            selector,
+            pageContext,
+            anchorOwner,
+          );
           return;
         }
         final scope = GravityRepo.impressionScope(
@@ -602,15 +691,17 @@ class GravitySDK {
           content: content,
           campaign: campaign,
           reservation: reservation,
-          isValid: () => ticket.isSameUser && _presentationGate.owns(reservation!),
+          isValid: () =>
+              ticket.isSameUser && _presentationGate.owns(reservation!),
         );
         handedOff = true;
       }
       _showBackendContent(
-        context,
+        deliveryContext,
         content,
         campaign,
         selector: selector,
+        anchorOwner: anchorOwner,
         pageContext: effectivePageContext,
         impression: impression,
       );
@@ -626,14 +717,23 @@ class GravitySDK {
       }
       _reportError(e, stackTrace, section: 'GravitySDK.fetchAnchorContent');
     } finally {
+      if (anchorOwner != null) {
+        AnchorRegistry.instance.abandonRequest(
+          selector,
+          anchorOwner,
+          requestIdentity,
+        );
+      }
       if (!handedOff && reservation != null) {
         _presentationGate.cancel(reservation);
       }
     }
   }
 
-  bool _shouldAskAgainForNewUser(_PresentationTicket ticket, BuildContext context) =>
-      context.mounted && !ticket.isSameUser && ticket.isSameScreen(context);
+  bool _shouldAskAgainForNewUser(
+    _PresentationTicket ticket,
+    BuildContext context,
+  ) => context.mounted && !ticket.isSameUser && ticket.isSameScreen(context);
 
   Future<void> triggerEvent({
     required BuildContext context,
@@ -660,7 +760,11 @@ class GravitySDK {
         options: options,
       );
 
-      if (response.campaigns.isEmpty || !context.mounted || _isStale(startedAt)) return;
+      if (response.campaigns.isEmpty ||
+          !context.mounted ||
+          _isStale(startedAt)) {
+        return;
+      }
 
       final resolved = await _resolveHighestPriority<ContentResponse>(
         campaigns: response.campaigns,
@@ -701,7 +805,10 @@ class GravitySDK {
       }
 
       if (!context.mounted ||
-          _isStale(startedAt, extra: Duration(milliseconds: campaignIdObj.delayTime))) {
+          _isStale(
+            startedAt,
+            extra: Duration(milliseconds: campaignIdObj.delayTime),
+          )) {
         return;
       }
 
@@ -721,13 +828,15 @@ class GravitySDK {
           root.deliveryMethod == DeliveryMethod.modal ||
           root.deliveryMethod == DeliveryMethod.bottomSheet ||
           root.deliveryMethod == DeliveryMethod.fullScreen ||
-          root.deliveryMethod == DeliveryMethod.snackBar;
+          root.deliveryMethod == DeliveryMethod.snackBar ||
+          root.deliveryMethod == DeliveryMethod.tooltip;
       final impression = tracksAppearance
           ? ContentEventsService.instance.createModalImpression(
               content: root,
               campaign: campaign,
               reservation: reservation,
-              isValid: () => ticket.isSameUser && _presentationGate.owns(reservation!),
+              isValid: () =>
+                  ticket.isSameUser && _presentationGate.owns(reservation!),
             )
           : null;
       handedOff = tracksAppearance;
@@ -949,7 +1058,10 @@ class GravitySDK {
     if (identityVersion != IdentityVersion.current) {
       return GravityDataResponse(
         data: ContentResponse(user: const User()),
-        json: <String, dynamic>{'user': <String, dynamic>{}, 'data': <dynamic>[]},
+        json: <String, dynamic>{
+          'user': <String, dynamic>{},
+          'data': <dynamic>[],
+        },
       );
     }
 
@@ -1009,7 +1121,10 @@ class GravitySDK {
     if (identityVersion != IdentityVersion.current) {
       return GravityDataResponse(
         data: ContentResponse(user: const User()),
-        json: <String, dynamic>{'user': <String, dynamic>{}, 'data': <dynamic>[]},
+        json: <String, dynamic>{
+          'user': <String, dynamic>{},
+          'data': <dynamic>[],
+        },
       );
     }
 
@@ -1327,6 +1442,13 @@ class GravitySDK {
     }
   }
 
+  /// Closes an attached tooltip and completes after physical removal.
+  /// Returns false for an unshown or already closing tooltip.
+  Future<bool> dismissInApp(String contentId) {
+    _checkIsInitialized();
+    return InAppDismissal.instance.dismiss(contentId);
+  }
+
   void _dismissCurrentInApp(
     BuildContext context,
     CampaignContent currentContent,
@@ -1338,7 +1460,7 @@ class GravitySDK {
         final navigator = Navigator.of(context);
         if (navigator.canPop()) navigator.pop();
       case DeliveryMethod.tooltip:
-        TooltipOverlay.dismiss();
+        TooltipOverlay.dismiss(legacyStep: true);
       case DeliveryMethod.inline:
       case DeliveryMethod.snackBar:
       case DeliveryMethod.json:
@@ -1352,6 +1474,7 @@ class GravitySDK {
     CampaignContent content,
     Campaign campaign, {
     String? selector,
+    AnchorData? anchorOwner,
     PageContext? pageContext,
     FormSession? session,
     ModalImpression? impression,
@@ -1366,7 +1489,8 @@ class GravitySDK {
           content.deliveryMethod == DeliveryMethod.modal ||
           content.deliveryMethod == DeliveryMethod.bottomSheet ||
           content.deliveryMethod == DeliveryMethod.fullScreen ||
-          content.deliveryMethod == DeliveryMethod.snackBar;
+          content.deliveryMethod == DeliveryMethod.snackBar ||
+          content.deliveryMethod == DeliveryMethod.tooltip;
       final isNewOpening = impression?.isNewOpening ?? true;
       if (tracksAppearance) {
         impression ??= ContentEventsService.instance.createModalImpression(
@@ -1382,11 +1506,16 @@ class GravitySDK {
         impression?.closed();
         return;
       }
-      if (tracksAppearance && content.deliveryMethod != DeliveryMethod.snackBar) {
+      if (tracksAppearance &&
+          content.deliveryMethod != DeliveryMethod.snackBar &&
+          content.deliveryMethod != DeliveryMethod.tooltip) {
         if (!context.mounted ||
             !impression!.claimPresentation(
               campaign.payload.first.campaignId,
-              Navigator.of(context, rootNavigator: content.deliveryMethod == DeliveryMethod.modal),
+              Navigator.of(
+                context,
+                rootNavigator: content.deliveryMethod == DeliveryMethod.modal,
+              ),
             )) {
           impression?.closed();
           return;
@@ -1421,7 +1550,17 @@ class GravitySDK {
           _showSnackBar(context, content, campaign, impression);
         case DeliveryMethod.tooltip:
           if (selector != null) {
-            _showTooltipContent(context, content, campaign, selector);
+            _showTooltipContent(
+              context,
+              content,
+              campaign,
+              selector,
+              impression,
+              pageContext,
+              anchorOwner,
+            );
+          } else {
+            impression?.closed();
           }
         case DeliveryMethod.json:
         case DeliveryMethod.inline:
@@ -1463,12 +1602,10 @@ class GravitySDK {
     CampaignContent content,
     Campaign campaign,
     String selector,
+    ModalImpression? impression,
+    PageContext? pageContext,
+    AnchorData? anchorOwner,
   ) {
-    if (!AnchorRegistry.instance.hasAnchor(selector)) {
-      talker.warning('Tooltip: anchor with selector "$selector" not found');
-      return;
-    }
-
     final config = content.variables.tooltipConfig ?? TooltipConfig();
 
     if (context.mounted) {
@@ -1478,6 +1615,16 @@ class GravitySDK {
         campaign: campaign,
         config: config,
         selector: selector,
+        requestOwner: anchorOwner,
+        impression: impression,
+        pageContext: pageContext,
+        onPresentationLocked: () {
+          fetchAnchorContent(
+            context: context,
+            selector: selector,
+            pageContext: pageContext,
+          );
+        },
       );
     }
   }
@@ -1681,11 +1828,21 @@ class _PresentationTicket {
   factory _PresentationTicket.take(BuildContext context) {
     final version = IdentityVersion.current;
     if (!context.mounted) {
-      return _PresentationTicket._(version, _Placement.noNavigator, false, const []);
+      return _PresentationTicket._(
+        version,
+        _Placement.noNavigator,
+        false,
+        const [],
+      );
     }
     final root = Navigator.maybeOf(context, rootNavigator: true);
     if (root == null) {
-      return _PresentationTicket._(version, _Placement.noNavigator, false, const []);
+      return _PresentationTicket._(
+        version,
+        _Placement.noNavigator,
+        false,
+        const [],
+      );
     }
     final nearest = Navigator.maybeOf(context)!;
     final placement = identical(nearest.context, context)
@@ -1731,7 +1888,9 @@ class _PresentationTicket {
   /// [context], or null when it still may. [context] must be mounted.
   String? staleReason(BuildContext context) {
     if (!isSameUser) return 'the user changed while it was loading';
-    if (!isSameScreen(context)) return 'the screen changed while it was loading';
+    if (!isSameScreen(context)) {
+      return 'the screen changed while it was loading';
+    }
     return null;
   }
 
@@ -1764,7 +1923,9 @@ class _PresentationTicket {
   static bool _isVisible(BuildContext context) {
     var current = context;
     var navigator = Navigator.maybeOf(current);
-    if (navigator == null || identical(navigator.context, current)) return false;
+    if (navigator == null || identical(navigator.context, current)) {
+      return false;
+    }
     while (navigator != null) {
       final top = _topRoute(navigator);
       final page = top is ModalRoute ? top.subtreeContext : null;

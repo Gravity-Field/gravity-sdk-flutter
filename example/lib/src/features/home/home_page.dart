@@ -4,6 +4,7 @@ import 'package:example/src/core/widgets/event_props_button.dart';
 import 'package:example/src/core/widgets/offline_queue_panel.dart';
 import 'package:example/src/core/widgets/product_shimmer_loader.dart';
 import 'package:example/src/core/widgets/raw_variables_view.dart';
+import 'package:example/src/features/tooltip/tooltip_demo_page.dart';
 import 'package:flutter/material.dart' hide Element, Container;
 
 import 'package:gravity_sdk/gravity_sdk.dart';
@@ -39,6 +40,13 @@ class _HomePageState extends State<HomePage> {
         centerTitle: true,
         leading: const Icon(Icons.menu),
         actions: [
+          IconButton(
+            tooltip: 'Tooltip & anchors',
+            icon: const Icon(Icons.chat_bubble_outline),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const TooltipDemoPage()),
+            ),
+          ),
           IconButton(
             onPressed: () {},
             icon: Assets.icons.search.image(
