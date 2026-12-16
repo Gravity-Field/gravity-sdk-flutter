@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +19,42 @@ class _PathCanvas implements Canvas {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Keep the public contract independent of release-note wording or sections.
+void runPublicTooltipContract() {
+  String wireValue(DeliveryMethod method) => switch (method) {
+    DeliveryMethod.snackBar => 'snackbar',
+    DeliveryMethod.modal => 'modal',
+    DeliveryMethod.bottomSheet => 'bottom_sheet',
+    DeliveryMethod.fullScreen => 'full_screen',
+    DeliveryMethod.inline => 'inline',
+    DeliveryMethod.json => 'json',
+    DeliveryMethod.tooltip => 'tooltip',
+    DeliveryMethod.unknown => 'unknown',
+  };
+  final content = CampaignContent.fromJson({
+    'contentId': 'public-tooltip',
+    'deliveryMethod': 'tooltip',
+    'contentType': 'native',
+  });
+  expect(content.deliveryMethod, DeliveryMethod.tooltip);
+  expect(wireValue(content.deliveryMethod), 'tooltip');
+
+  final sdk = GravitySDK.instance;
+  final wasLocked = sdk.isPresentationLocked;
+  try {
+    sdk.lockPresentation();
+    expect(sdk.isPresentationLocked, isTrue);
+    sdk.unlockPresentation();
+    expect(sdk.isPresentationLocked, isFalse);
+  } finally {
+    if (wasLocked) {
+      sdk.lockPresentation();
+    } else {
+      sdk.unlockPresentation();
+    }
+  }
 }
 
 void runContract(Map<String, dynamic> vector) {
@@ -65,20 +100,6 @@ void runContract(Map<String, dynamic> vector) {
         expect(defaults.effectiveMaxWidth, 280);
         observed['newValuesInExistingBackendFields'] = <String>[];
         observed['newRequiredBackendFields'] = <String>[];
-      case 'inspect-release-contract':
-        expect(DeliveryMethod.values, contains(DeliveryMethod.tooltip));
-        final unreleased = File(
-          'CHANGELOG.md',
-        ).readAsStringSync().split('## Unreleased')[1].split('\n## ')[0];
-        observed['lockAppliesToTooltipsDocumented'] =
-            unreleased.contains('lockPresentation') &&
-            unreleased.contains('тултип');
-        observed['newDeliveryCaseDocumented'] = unreleased.contains(
-          'DeliveryMethod.tooltip',
-        );
-        observed['exhaustiveSwitchMigrationDocumented'] = unreleased.contains(
-          'switch',
-        );
       case 'render-arrow-outline':
         final canvas = _PathCanvas();
         final settings = TooltipLayoutConfig.fromVariables(

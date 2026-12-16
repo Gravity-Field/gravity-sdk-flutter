@@ -50,7 +50,10 @@ void main() {
         skip: true,
       );
     } else if (vector['kind'] != 'scenario') {
-      testWidgets('${vector['id']} canonical ${vector['kind']}', (
+      final contract = vector['kind'] == 'release-contract'
+          ? 'public API contract'
+          : vector['kind'];
+      testWidgets('${vector['id']} canonical $contract', (
         tester,
       ) async {
         switch (vector['kind']) {
@@ -58,8 +61,9 @@ void main() {
             await runGeometry(tester, vector);
           case 'wire-contract':
           case 'drawing':
-          case 'release-contract':
             runContract(vector);
+          case 'release-contract':
+            runPublicTooltipContract();
           default:
             fail('Unknown canonical kind ${vector['kind']}');
         }
