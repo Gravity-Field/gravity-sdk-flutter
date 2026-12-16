@@ -485,7 +485,12 @@ class GravitySDK {
         },
         extractCampaigns: (result) => result.data,
         section: 'GravitySDK.trackView',
+        requireRenderableElements: true,
         isCurrent: () => ticket.isSameUser,
+        canContinueFromEmpty: () =>
+            context.mounted &&
+            ticket.isSameScreen(context) &&
+            _presentationGate.isCurrent(request),
       );
       if (resolved == null) return;
 
@@ -800,7 +805,12 @@ class GravitySDK {
         },
         extractCampaigns: (result) => result.data,
         section: 'GravitySDK.triggerEvent',
+        requireRenderableElements: true,
         isCurrent: () => ticket.isSameUser,
+        canContinueFromEmpty: () =>
+            context.mounted &&
+            ticket.isSameScreen(context) &&
+            _presentationGate.isCurrent(request),
       );
       if (resolved == null) return;
 
@@ -1280,22 +1290,52 @@ class GravitySDK {
     required List<Campaign> Function(T result) extractCampaigns,
     required String section,
     bool Function()? isCurrent,
+    bool Function()? canContinueFromEmpty,
+    // NoShow callers render the returned root themselves.
+    bool requireRenderableElements = false,
   }) async {
     final sorted = List.of(campaigns);
     mergeSort(sorted, compare: (a, b) => b.priority.compareTo(a.priority));
 
     for (final campaignId in sorted) {
       if (isCurrent != null && !isCurrent()) return null;
+      bool canSkipEmpty() =>
+          !requireRenderableElements ||
+          ((canContinueFromEmpty?.call() ?? true) &&
+              !_skipIfPresentationLocked(campaignId.campaignId));
       try {
         final result = await fetchContent(campaignId.campaignId, pageContext);
         if (isCurrent != null && !isCurrent()) return null;
         final campaign = extractCampaigns(result).firstOrNull;
-        if (campaign == null) continue;
+        if (campaign == null) {
+          if (!canSkipEmpty()) return null;
+          continue;
+        }
 
         final content = resolveRootContent(
           campaign.payload.firstOrNull?.contents ?? const [],
         );
-        if (content == null) continue;
+        if (content == null) {
+          if (!canSkipEmpty()) return null;
+          continue;
+        }
+        final drawsBackground =
+            content.variables.frameUI?.container.style?.backgroundImage !=
+                null &&
+            const [
+              DeliveryMethod.modal,
+              DeliveryMethod.bottomSheet,
+              DeliveryMethod.fullScreen,
+              DeliveryMethod.inline,
+              DeliveryMethod.tooltip,
+            ].contains(content.deliveryMethod);
+        if (requireRenderableElements &&
+            (content.variables.elements?.isEmpty ?? true) &&
+            !drawsBackground &&
+            content.deliveryMethod != DeliveryMethod.json) {
+          if (!canSkipEmpty()) return null;
+          continue;
+        }
 
         return (result, campaignId);
       } catch (e, stackTrace) {

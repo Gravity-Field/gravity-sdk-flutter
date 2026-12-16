@@ -55,7 +55,11 @@ void main() {
           'style': {'backgroundColor': '#ffffffff'},
         },
       },
-      'elements': <Object>[],
+      'elements': deliveryMethod == 'modal'
+          ? [
+              {'type': 'text', 'text': 'Content', 'style': {}},
+            ]
+          : <Object>[],
     },
     'events': <Object>[],
   };
