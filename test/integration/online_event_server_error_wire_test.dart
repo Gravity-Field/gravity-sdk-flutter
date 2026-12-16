@@ -11,6 +11,7 @@ import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
+import 'package:gravity_sdk/src/utils/clock.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -82,8 +83,15 @@ class _Server {
       final path = request.uri.path;
       counts[path] = (counts[path] ?? 0) + 1;
       if (path == '/event') eventBodies.add(raw);
+      if (path == '/event' && disconnectEvent) {
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        socket.destroy();
+        return;
+      }
       final status = path == '/event' ? eventStatus : 200;
       if (path == '/event') await holdEvent?.future;
+      final delay = eventDelay;
+      if (path == '/event' && delay != null) await Future<void>.delayed(delay);
       request.response.statusCode = status;
       if (path == '/event') eventHeaders.forEach(request.response.headers.set);
       request.response.headers.contentType = ContentType.json;
@@ -104,6 +112,8 @@ class _Server {
   int eventStatus = 200;
   Map<String, String> eventHeaders = {};
   Completer<void>? holdEvent;
+  Duration? eventDelay;
+  bool disconnectEvent = false;
 
   String get url => 'http://127.0.0.1:${_server.port}';
 
@@ -115,6 +125,8 @@ class _Server {
     eventStatus = 200;
     eventHeaders = {};
     holdEvent = null;
+    eventDelay = null;
+    disconnectEvent = false;
   }
 
   Future<void> close() => _server.close(force: true);
@@ -231,6 +243,105 @@ void main() {
   tearDown(() {
     ErrorReporter.observer = null;
   });
+
+  test(
+    'accepted slow event makes one online attempt then waits for network pause',
+    () async {
+      Api.sleep = originalSleep;
+      OutboxDispatcher.timerFactory = originalTimerFactory;
+      a.eventDelay = const Duration(milliseconds: 6500);
+      final watch = Stopwatch()..start();
+      try {
+        await sdk.triggerEventNoShow(
+          events: [CustomEvent(type: 'slow', name: 'slow')],
+          pageContext: ctx(),
+        );
+        expect(watch.elapsedMilliseconds, inInclusiveRange(4500, 6100));
+        expect(a.count('/event'), 1);
+        expect(await sdk.pendingDeliveries, 1);
+        expect(outbox().pause, OutboxPause.network);
+        expect(
+          outbox().pauseUntil!.difference(DateTime.now()).inMilliseconds,
+          inInclusiveRange(4300, 5100),
+        );
+        final originalBody = a.eventBodies.single;
+        a.eventDelay = null;
+        await Future<void>.delayed(const Duration(milliseconds: 1800));
+        expect(
+          a.count('/event'),
+          1,
+          reason: 'late server answer must not bypass the pause',
+        );
+        expect(await sdk.pendingDeliveries, 1);
+        await waitFor(
+          () => a.count('/event') == 2,
+          'event must replay after network pause',
+        );
+        expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(9500));
+        await settled();
+        expect(a.eventBodies.last, originalBody);
+        expect(await sdk.pendingDeliveries, 0);
+      } finally {
+        OutboxDispatcher.timerFactory = (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        };
+      }
+    },
+  );
+
+  test(
+    'connection lost after accepting event waits without an in-place retry',
+    () async {
+      a.disconnectEvent = true;
+      await sdk.triggerEventNoShow(
+        events: [CustomEvent(type: 'lost', name: 'lost')],
+        pageContext: ctx(),
+      );
+      expect(a.count('/event'), 1);
+      expect(sleeps, isEmpty);
+      expect(await sdk.pendingDeliveries, 1);
+      expect(outbox().pause, OutboxPause.network);
+      expect(
+        timers.lastWhere((t) => t.isActive).delay,
+        const Duration(seconds: 5),
+      );
+  });
+
+  for (final status in [503, 429]) {
+    test('lost online event preserves HTTP $status pause across a successful visit', () async {
+      final originalClock = Clock.now;
+      var now = DateTime.utc(2026, 12, 16);
+      Clock.now = () => now;
+      addTearDown(() => Clock.now = originalClock);
+      a.eventStatus = status;
+      a.eventHeaders = status == 429 ? {'Retry-After': '3'} : {};
+      await event('server-first');
+      final pause = outbox().pause;
+      final until = outbox().pauseUntil;
+      final timer = timers.lastWhere((t) => t.isActive);
+      expect(pause, status == 429 ? OutboxPause.retryAfter : OutboxPause.server);
+      now = now.add(const Duration(seconds: 1));
+      a.eventStatus = 200;
+      a.eventHeaders = {};
+      a.disconnectEvent = true;
+      await event('lost-second');
+      expect(outbox().pause, pause);
+      expect(outbox().pauseUntil, until);
+      expect(timer.isActive, isTrue);
+      expect(a.count('/event'), 2);
+      a.disconnectEvent = false;
+      await sdk.trackViewNoShow(pageContext: ctx());
+      await pumpEventQueue(times: 20);
+      await settled();
+      expect(a.count('/event'), 2, reason: 'successful visit must not end a server pause');
+      expect(await sdk.pendingDeliveries, 2);
+      expect(outbox().pause, pause);
+      expect(outbox().pauseUntil, until);
+      expect(timer.isActive, isTrue);
+    });
+  }
 
   test('row 2: an online /event 503 is sent once and queued', () async {
     a.eventStatus = 503;

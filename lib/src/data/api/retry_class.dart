@@ -16,6 +16,21 @@ enum RetryClass {
   permanent,
 }
 
+/// Only connection setup failures prove an event body was not delivered.
+/// Send/receive timeouts and failures after connecting belong to the outbox:
+/// the server may already have accepted the event.
+bool canRetryEventBeforeConnection(Object error) {
+  if (error is SocketException || error is TlsException) return true;
+  if (error is! DioException) return false;
+  if (error.requestOptions.extra[requestBodyStartedKey] == true) return false;
+  return error.error is TlsException ||
+      error.type == DioExceptionType.connectionTimeout ||
+      error.type == DioExceptionType.connectionError;
+}
+
+/// Dio can use connectionError even after a connected socket has sent its body.
+const requestBodyStartedKey = 'gravity.requestBodyStarted';
+
 RetryClass classifyError(Object error) {
   if (error is SocketException) return RetryClass.transient;
   if (error is! DioException) return RetryClass.permanent;

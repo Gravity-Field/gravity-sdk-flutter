@@ -273,6 +273,9 @@ void main() {
     () async {
       severResponses = 1;
       await event('ambiguous');
+      expect(events(), hasLength(1));
+      expect(GravityRepo.instance.outbox.pause, OutboxPause.network);
+      await sdk.flushQueue();
       await empty();
       expect(
         events(),

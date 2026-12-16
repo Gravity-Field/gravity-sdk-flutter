@@ -19,9 +19,18 @@ class GravityInterceptor extends Interceptor {
   /// error keeps any layer that does catch it from reporting it again.
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    // A deadline cancels the socket with a timeout as its reason. Keep the
+    // timeout classification for diagnostics and Dio's cancellation flow.
+    final cause = err.error;
+    final reported =
+        err.type == DioExceptionType.cancel &&
+            cause is DioException &&
+            cause.type == DioExceptionType.receiveTimeout
+        ? cause
+        : err;
     if (err.requestOptions.extra[Api.callerReportsKey] != true) {
       try {
-        ErrorReporter.instance.reportDioError(error: err, section: sectionFor(err.requestOptions));
+        ErrorReporter.instance.reportDioError(error: reported, section: sectionFor(err.requestOptions));
       } catch (_) {
         // Diagnostics must never change what the request answers.
       }

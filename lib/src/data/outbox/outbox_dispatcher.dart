@@ -203,7 +203,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     if (_isOwner || !_peers) return;
     final now = Clock.now();
     final last = _lastPeerRefresh;
-    if (!force && last != null && !now.isBefore(last) && now.difference(last) < peerRefreshInterval) return;
+    if (!force && last != null && !now.isBefore(last) && now.difference(last) < peerRefreshInterval) { return; }
     _lastPeerRefresh = now;
     try {
       await _store.refresh();
@@ -324,7 +324,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// sent once the queue was read; if [start] could not read it, after the
   /// first later read that succeeds.
   void _reportUnreadable() {
-    if (!_started || _migrating || _unreadableReported || !_store.isLoaded) return;
+    if (!_started || _migrating || _unreadableReported || !_store.isLoaded) { return; }
     _unreadableReported = true;
     _store.reportUnreadable();
   }
@@ -442,7 +442,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// [precondition] is asked inside the write itself, so a queue cleared while
   /// this one waited its turn cannot be brought back to life by it.
   Future<bool> enqueue(OutboxEntry entry, {bool Function()? precondition}) async {
-    if (!await _persist(entry, 'enqueue', precondition: precondition)) return false;
+    if (!await _persist(entry, 'enqueue', precondition: precondition)) { return false; }
     _log('queued ${entry.kind.name} ${entry.id}, pending ${_store.length}');
     poke();
     return true;
@@ -561,7 +561,9 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// 5xx from `/visit`) starts a server pause, or waits out its
   /// `Retry-After`, without counting an attempt or reporting (`/visit`
   /// reports its own failure). Any other [cause], no [failure] at all, or a
-  /// network failure wake the drain at once. A server that answered is not asked again right away: a server
+  /// connection setup failure wake the drain at once. A network failure after
+  /// connecting starts a network pause: the server may have accepted the event.
+  /// A server that answered is not asked again right away: a server
   /// failure (408, 5xx, 429 without `Retry-After`) counts as the entry's
   /// first attempt and starts a server pause. A first configuration refusal
   /// pauses the queue too. Proven repeated failures follow the queued rule:
@@ -624,7 +626,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
             _reportAll(drops);
           }
         } else if (classified.kind == DeliveryFailureKind.server || classified.kind == DeliveryFailureKind.local) {
-          if (classified.kind == DeliveryFailureKind.local) _reportLocalFailure(failure!, stackTrace ?? StackTrace.current);
+          if (classified.kind == DeliveryFailureKind.local) { _reportLocalFailure(failure!, stackTrace ?? StackTrace.current); }
           if (_pauseUnlessLonger(OutboxPause.server, overload: classified.isOverload) &&
               classified.kind == DeliveryFailureKind.server) {
             _reportPauseIncident(OutboxPause.server, classified.status);
@@ -635,9 +637,13 @@ class OutboxDispatcher with WidgetsBindingObserver {
           _reportPauseIncident(OutboxPause.retryAfter, classified.status);
         }
       case DeliveryFailureKind.network:
-        if (classified!.isTls) _reportTlsFailure(failure!, stackTrace ?? StackTrace.current);
+        if (classified!.isTls) { _reportTlsFailure(failure!, stackTrace ?? StackTrace.current); }
         _inFlight.remove(id);
         _log('released $id to the queue, pending ${_store.length}');
+        if (!classified.isTls && !canRetryEventBeforeConnection(failure!)) {
+          if (_pause == OutboxPause.none) _pauseUnlessLonger(OutboxPause.network);
+          return;
+        }
         poke();
         return;
       case null:
@@ -722,7 +728,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   void _recordEventDelivery(DateTime sentAt) {
     final delivered = _lastEventDeliveredAt;
-    if (delivered == null || sentAt.isAfter(delivered)) _lastEventDeliveredAt = sentAt;
+    if (delivered == null || sentAt.isAfter(delivered)) { _lastEventDeliveredAt = sentAt; }
     final startedAt = _pauseStartedAt;
     if (!_pauseIsOverload &&
         (_pause == OutboxPause.server || _pause == OutboxPause.configuration) &&
@@ -958,7 +964,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     if (_sendAttempts > attemptsBefore) return;
 
     _endNetworkPause();
-    if (_pause == OutboxPause.server || _pause == OutboxPause.configuration) _endPause();
+    if (_pause == OutboxPause.server || _pause == OutboxPause.configuration) { _endPause(); }
     try {
       await _store.load();
       _reportUnreadable();
@@ -1084,7 +1090,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
   /// are not sent with whichever key a later launch starts with.
   Future<void> _adoptOrphans() async {
     if (_firstNamespace.isEmpty) return;
-    if (!_store.snapshot().any((entry) => (entry.namespace ?? '').isEmpty)) return;
+    if (!_store.snapshot().any((entry) => (entry.namespace ?? '').isEmpty)) { return; }
     await _store.adoptNamespace(_firstNamespace);
   }
 
@@ -1110,7 +1116,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
         }
       } else if (_settings().enabled && _pause == OutboxPause.none) {
         final mark = _refusalMarks[entry.id];
-        if (mark?.retryAt?.isAfter(now) == true && !_personalRetryOverrides.contains(entry.id)) continue;
+        if (mark?.retryAt?.isAfter(now) == true && !_personalRetryOverrides.contains(entry.id)) { continue; }
         if (mark == null) return entry;
         marked ??= entry;
       }
@@ -1300,7 +1306,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
             case DeliveryFailureKind.configuration:
               // A stale configuration refusal is ignored; stale server/local
               // failures retain their ordinary count, report and shared pause.
-              if (failure.kind == DeliveryFailureKind.configuration && configuration != _configurationGeneration) continue;
+              if (failure.kind == DeliveryFailureKind.configuration && configuration != _configurationGeneration) { continue; }
               if (await _handleMarkedFailure(entry, failure, error, stackTrace, drops,
                   configurationGeneration: configuration)) {
                 return;
@@ -1387,7 +1393,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
         _reportPauseIncident(OutboxPause.server, failure.status);
       }
       final epoch = _epoch;
-      if (!await _countFailure(entry, error, stackTrace, drops) || epoch != _epoch) return false;
+      if (!await _countFailure(entry, error, stackTrace, drops) || epoch != _epoch) { return false; }
       if (!online) _pauseUnlessLonger(OutboxPause.server, overload: true);
       return true;
     }
@@ -1426,18 +1432,18 @@ class OutboxDispatcher with WidgetsBindingObserver {
       );
     }
     if (server) {
-      if (!personal && failure.kind == DeliveryFailureKind.local) _reportLocalFailure(error, stackTrace);
+      if (!personal && failure.kind == DeliveryFailureKind.local) { _reportLocalFailure(error, stackTrace); }
       if (!personal && online && _pauseUnlessLonger(OutboxPause.server) && failure.kind == DeliveryFailureKind.server) {
         _reportPauseIncident(OutboxPause.server, failure.status);
       }
       final epoch = _epoch;
       final kept = await _countFailure(entry, error, stackTrace, drops);
-      if (!kept && personal && failure.kind == DeliveryFailureKind.local) _reportLocalFailure(error, stackTrace);
+      if (!kept && personal && failure.kind == DeliveryFailureKind.local) { _reportLocalFailure(error, stackTrace); }
       if (!kept || epoch != _epoch) {
         return false;
       }
       if (personal && configuration == _configurationGeneration) return false;
-      if (personal && failure.kind == DeliveryFailureKind.local) _reportLocalFailure(error, stackTrace);
+      if (personal && failure.kind == DeliveryFailureKind.local) { _reportLocalFailure(error, stackTrace); }
       if (!online || personal) {
         final paused = _pauseUnlessLonger(OutboxPause.server);
         if (paused && online && failure.kind == DeliveryFailureKind.server) {
@@ -1652,7 +1658,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
     _reportedIncidents.remove(OutboxPause.configuration);
     _networkLevel = 0;
     _configurationLevel = 0;
-    if (_pause == OutboxPause.network || _pause == OutboxPause.configuration) _endPause();
+    if (_pause == OutboxPause.network || _pause == OutboxPause.configuration) { _endPause(); }
   }
 
   void _cancelTimer() {
@@ -1678,7 +1684,7 @@ class OutboxDispatcher with WidgetsBindingObserver {
         continue;
       }
       final retry = _refusalMarks[entry.id]?.retryAt;
-      if (retry != null && (earliest == null || retry.isBefore(earliest))) earliest = retry;
+      if (retry != null && (earliest == null || retry.isBefore(earliest))) { earliest = retry; }
     }
     if (earliest == _personalWakeAt && _timer?.isActive == true) return;
     _cancelTimer();
@@ -1932,7 +1938,7 @@ class _Drops {
     }
     if (batch.descriptions.length < OutboxDispatcher._maxDropErrors) {
       final description = ErrorReporter.boundedErrorDescription(error);
-      if (!batch.descriptions.contains(description)) batch.descriptions.add(description);
+      if (!batch.descriptions.contains(description)) { batch.descriptions.add(description); }
     }
   }
 }

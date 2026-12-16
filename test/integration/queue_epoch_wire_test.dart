@@ -95,9 +95,6 @@ void main() {
   Completer<void>? holdVisit;
   Completer<void>? holdEvent;
   var eventStatus = 200;
-  // While set, `/event` is recorded and its connection dropped unanswered:
-  // a network failure, which the online path still retries in place.
-  var dropEvent = false;
 
   PageContext ctx() => const PageContext(type: ContextType.cart, data: [], location: '/cart');
 
@@ -166,11 +163,6 @@ void main() {
       final path = request.uri.path;
       if (path == '/visit') await holdVisit?.future;
       if (path == '/event') await holdEvent?.future;
-      if (path == '/event' && dropEvent) {
-        final socket = await request.response.detachSocket(writeHeaders: false);
-        socket.destroy();
-        return;
-      }
       if (path == '/event' && eventStatus != 200) {
         request.response.statusCode = eventStatus;
         request.response.write('{"msg":"unavailable"}');
@@ -412,7 +404,7 @@ void main() {
     expect(SessionManager.instance.isInitializing, isFalse);
   });
 
-  test('a clear during the retry pause of an online event cancels the repeat', () async {
+  test('a clear during a connection-setup retry pause cancels the repeat', () async {
     Api.retryDelays = const [Duration(milliseconds: 5)];
     final pausing = Completer<void>();
     final resume = Completer<void>();
@@ -420,9 +412,9 @@ void main() {
       if (!pausing.isCompleted) pausing.complete();
       return resume.future;
     };
-    // Only a network failure is retried in place: a 503 is not.
-    dropEvent = true;
-    addTearDown(() => dropEvent = false);
+    // Only failures before sending the body retain quick retries.
+    GravitySDK . instance.
+    setOptions(proxyUrl: dead());
 
     final event = GravityRepo.instance.event(
       events: [CustomEvent(type: 'retried-v1', name: 'retried')],
@@ -430,16 +422,20 @@ void main() {
       options: const Options(),
     );
     await pausing.future;
-    expect(events(), hasLength(1), reason: 'the first attempt is on the wire');
+    expect(events(),
+        isEmpty,
+        reason: 'connection setup failed before sending');
 
     await GravitySDK.instance.clearQueue();
+      // A retry could succeed now, so no server request proves the epoch check.
+      GravitySDK.instance.setOptions(proxyUrl: live());
     resume.complete();
     // The caller is told the truth: the event was neither delivered nor
     // queued, because the queue it belonged to was dropped.
     await expectLater(event, throwsA(anything));
 
     await settle();
-    expect(events(), hasLength(1), reason: 'a cleared event is not sent a second time');
+    expect(events(), isEmpty, reason: 'a cleared event is not retried');
     expect(await GravitySDK.instance.pendingDeliveries, 0);
   });
 

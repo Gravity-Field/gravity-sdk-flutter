@@ -36,6 +36,7 @@ class _InertTimer implements Timer {
 void main() {
   late HttpServer server;
   late int deadPort;
+  var slowEvent = false;
   final recorded = <({String path, Map<String, dynamic> body})>[];
   final eventTimeRe = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$');
   final originalRetryDelays = Api.retryDelays;
@@ -71,6 +72,9 @@ void main() {
     server.listen((request) async {
       final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, dynamic>;
       recorded.add((path: request.uri.path, body: body));
+      if (slowEvent && request.uri.path == '/event') {
+        await Future<void>.delayed(const Duration(milliseconds: 6500));
+      }
       request.response.headers.contentType = ContentType.json;
       request.response.write(jsonEncode({
         'user': {'uid': 'server-uid', 'ses': 'server-ses'},
@@ -95,6 +99,7 @@ void main() {
   setUp(() async {
     SessionManager.instance.resetIdentityQueueForTests();
     recorded.clear();
+    slowEvent = false;
     GravitySDK.instance.setOptions(proxyUrl: live(), offlineQueue: const OfflineQueueSettings());
     await SessionManager.instance.resetSession();
   });
@@ -167,6 +172,46 @@ void main() {
     expect(result, isNull);
     expect(await GravitySDK.instance.pendingDeliveries, 0);
   });
+
+  test(
+    'timed-out event stays queued and replays the identical body once',
+    () async {
+      final sdk = GravitySDK.instance;
+      await sdk.trackViewNoShow(pageContext: ctx());
+      recorded.clear();
+      slowEvent = true;
+      final watch = Stopwatch()..start();
+      await sdk.triggerEventNoShow(
+        events: [CustomEvent(type: 'custom-v1', name: 'timeout')],
+        pageContext: ctx(),
+      );
+      expect(watch.elapsed.inMilliseconds, inInclusiveRange(4500, 6100));
+      expect(await sdk.pendingDeliveries, 1);
+      expect(recorded, hasLength(1));
+      final original = jsonEncode(recorded.single.body);
+      await sdk.flushQueue();
+      expect(
+        await sdk.pendingDeliveries,
+        1,
+        reason: 'a deferred timeout stays queued too',
+      );
+      expect(recorded, hasLength(2));
+      expect(jsonEncode(recorded.last.body), original);
+      slowEvent = false;
+      await sdk.flushQueue();
+      expect(recorded.map((r) => r.path), ['/event', '/event', '/event']);
+      expect(jsonEncode(recorded.last.body), original);
+      expect(await sdk.pendingDeliveries, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 1700));
+      await sdk.flushQueue();
+      expect(
+        recorded,
+        hasLength(3),
+        reason: 'late answer cannot create another replay',
+      );
+      expect(await readDiskOutbox(), isEmpty);
+    },
+  );
 
   test('a 422 is not queued', () async {
     // Point at a server that answers 422 for /event.

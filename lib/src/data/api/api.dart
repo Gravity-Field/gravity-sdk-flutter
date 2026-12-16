@@ -18,6 +18,7 @@ import 'content_ids_response.dart';
 
 class Api {
   final _dio = Dio();
+  static const _requestTimeout = Duration(seconds: 5);
 
   /// Set to `true` in [RequestOptions.extra] of every request this class
   /// makes: its caller reports the failure, so [GravityInterceptor] does
@@ -89,6 +90,7 @@ class Api {
     bool signalSuccess = true,
     bool retry = true,
     bool retryServerErrors = true,
+    bool Function(Object error)? retryIf,
     Duration? budget,
     bool Function()? stopRetry,
   }) async {
@@ -106,6 +108,7 @@ class Api {
         bool giveUp() {
           if (!retry || (stopRetry != null && stopRetry())) return true;
           if (retryClass == RetryClass.permanent) return true;
+          if (retryIf != null && !retryIf(error)) return true;
           if (retryClass == RetryClass.server && !retryServerErrors) { return true; }
           if (attempt >= retryDelays.length) return true;
           return Clock.now().add(retryDelays[attempt]).isAfter(deadline);
@@ -164,11 +167,48 @@ class Api {
     }
   }
 
+  /// A total deadline for one HTTP attempt, including upload and response body.
+  /// Phase timeouts alone restart while receiving chunks. Cancel the transport
+  /// too, so a timed-out attempt cannot continue alongside its retry.
+  Future<Response<T>> _send<T>(
+    String url, {
+    Object? data,
+    dio.Options? options,
+    String method = 'POST',
+  }) {
+    final cancellation = CancelToken();
+    return _dio
+        .request<T>(
+          url,
+          data: data,
+          options: (options ?? dio.Options()).copyWith(method: method),
+          cancelToken: cancellation,
+          onSendProgress: (sent, total) {
+            if (sent > 0) {
+              cancellation.requestOptions?.extra[requestBodyStartedKey] = true;
+            }
+          },
+        )
+        .timeout(
+          _requestTimeout,
+          onTimeout: () {
+            final error = DioException.receiveTimeout(
+              timeout: _requestTimeout,
+              requestOptions:
+                  cancellation.requestOptions ?? RequestOptions(path: url),
+            );
+            cancellation.cancel(error);
+            // Preserve transient classification rather than exposing a cancellation.
+            throw error;
+          },
+        );
+  }
+
   Api() {
     _dio.options
-      ..connectTimeout = const Duration(seconds: 30)
-      ..receiveTimeout = const Duration(seconds: 60)
-      ..sendTimeout = const Duration(seconds: 30)
+      ..connectTimeout = _requestTimeout
+      ..receiveTimeout = _requestTimeout
+      ..sendTimeout = _requestTimeout
       ..receiveDataWhenStatusError = true;
 
     _dio.interceptors.add(GravityInterceptor());
@@ -204,7 +244,7 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
+      () => _send('$baseUrl/choose', data: data, options: _callerReports),
     );
     return ContentResponse.fromJson(_jsonObject(response.data));
   }
@@ -236,7 +276,7 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
+      () => _send('$baseUrl/choose', data: data, options: _callerReports),
     );
     return ContentResponse.fromJson(_jsonObject(response.data));
   }
@@ -267,7 +307,7 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
+      () => _send('$baseUrl/choose', data: data, options: _callerReports),
     );
     return ContentResponse.fromJson(_jsonObject(response.data));
   }
@@ -290,7 +330,7 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
+      () => _send('$baseUrl/choose', data: data, options: _callerReports),
     );
     return ContentResponse.fromJson(_jsonObject(response.data));
   }
@@ -308,7 +348,7 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/visit', data: data, options: _callerReports),
+      () => _send('$baseUrl/visit', data: data, options: _callerReports),
     );
     return CampaignIdsResponse.fromJson(_jsonObject(response.data));
   }
@@ -352,9 +392,9 @@ class Api {
     return jsonDecode(jsonEncode(raw)) as Map<String, dynamic>;
   }
 
-  /// Sends a body produced by [buildEventBody]. Online, only a network
-  /// failure is retried in place; a 408, 429 or 5xx goes back to the caller
-  /// at once, which leaves the event to the outbox and its server pause.
+  /// Sends a body produced by [buildEventBody]. Only connection setup
+  /// failures retry in place. Once delivery is uncertain, the outbox waits
+  /// for its network pause; a 408, 429 or 5xx keeps its server pause.
   /// [apiKey], when given, is sent instead of the current one.
   ///
   /// Any 2xx is a delivery: the body is read here, not by Dio (see
@@ -366,12 +406,13 @@ class Api {
     String? apiKey,
   }) async {
     final response = await _withRetry(
-      () => _dio.post<String>(
+      () => _send<String>(
         '$baseUrl/event',
         data: body,
         options: _eventOptions(apiKey).copyWith(responseType: ResponseType.plain),
       ),
       retryServerErrors: false,
+      retryIf: canRetryEventBeforeConnection,
       stopRetry: stopRetry,
     );
     return _readEventAnswer(
@@ -392,7 +433,7 @@ class Api {
   /// [apiKey], when given, is sent instead of the current one.
   Future<User?> postDeferredEvent(Map<String, dynamic> body, {String? apiKey}) async {
     final response = await _withRetry(
-      () => _dio.post<String>(
+      () => _send<String>(
         '$baseUrl/event',
         data: body,
         options: _eventOptions(apiKey).copyWith(responseType: ResponseType.plain),
@@ -443,8 +484,9 @@ class Api {
     String? apiKey,
   }) async {
     await _withRetry(
-      () => _dio.get(
+      () => _send(
         url,
+        method: 'GET',
         options: dio.Options(
           headers: apiKey == null ? null : {'Authorization': 'Bearer $apiKey'},
           // Online, GravityRepo.triggerEventUrls reports the failure; deferred,
@@ -484,7 +526,7 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
+      () => _send('$baseUrl/choose', data: data, options: _callerReports),
     );
     final json = _jsonObject(response.data);
     return (ContentResponse.fromJson(json), json);
@@ -516,7 +558,7 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _dio.post('$baseUrl/choose', data: data, options: _callerReports),
+      () => _send('$baseUrl/choose', data: data, options: _callerReports),
     );
     final json = _jsonObject(response.data);
     return (ContentResponse.fromJson(json), json);
