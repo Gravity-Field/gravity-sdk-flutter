@@ -1,5 +1,6 @@
 import 'package:json_annotation/json_annotation.dart';
 
+import '../../utils/response_parsing.dart';
 import 'slot.dart';
 
 part 'products.g.dart';
@@ -11,6 +12,7 @@ class Products {
   final int? pageNumber;
   final int? countPages;
   final bool fallback;
+  @JsonKey(fromJson: _parseSlots)
   final List<Slot>? slots;
 
   Products({
@@ -24,3 +26,7 @@ class Products {
 
   factory Products.fromJson(Map<String, dynamic> json) => _$ProductsFromJson(json);
 }
+
+List<Slot>? _parseSlots(List<dynamic>? slots) => slots == null
+    ? null
+    : parseResponseEntries(slots, Slot.fromJson, unit: 'product slot');

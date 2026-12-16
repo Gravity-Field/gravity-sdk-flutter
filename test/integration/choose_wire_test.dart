@@ -14,6 +14,7 @@ import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/product_slots_fixture.dart';
 
 /// Wire-level tests: real GravityRepo -> RequestBatcher -> Api -> HTTP against
 /// a local server (via proxyUrl), asserting how many POST /choose calls go out
@@ -128,6 +129,56 @@ void main() {
     await GravitySDK.instance.initialize(apiKey: 'wire-test-key', section: 'wire-test-section');
     GravitySDK.instance.setOptions(proxyUrl: 'http://127.0.0.1:${server.port}');
   });
+
+  for (final badIndex in [0, 1, 2]) {
+    test(
+      'merged choose preserves malformed slot $badIndex and healthy neighbour',
+      () async {
+        final slots = <Object?>[
+          for (var i = 0; i < 3; i++)
+            i == badIndex ? (productSlot(i)..remove('strId')) : productSlot(i),
+        ];
+        nextResponseCampaigns = [
+          productSlotsCampaign(slots, selector: 'products'),
+          productSlotsCampaign([productSlot(8)], selector: 'healthy'),
+        ];
+        final results = await Future.wait([
+          choose('products'),
+          choose('healthy'),
+        ]);
+        expect(recordedRequests, [(method: 'POST', path: '/choose')]);
+        final retained = results
+            .first
+            .data
+            .single
+            .payload
+            .single
+            .contents
+            .single
+            .products!
+            .slots!;
+        expect(retained.map((s) => s.strId), [
+          for (var i = 0; i < 3; i++)
+            if (i != badIndex) 100 + i,
+        ]);
+        expect(
+          results
+              .last
+              .data
+              .single
+              .payload
+              .single
+              .contents
+              .single
+              .products!
+              .slots!
+              .single
+              .strId,
+          108,
+        );
+      },
+    );
+  }
 
   tearDownAll(() async {
     await server.close(force: true);
