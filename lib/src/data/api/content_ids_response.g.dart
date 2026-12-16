@@ -7,8 +7,10 @@ part of 'content_ids_response.dart';
 // **************************************************************************
 
 CampaignIdsResponse _$CampaignIdsResponseFromJson(Map<String, dynamic> json) =>
-    CampaignIdsResponse(
-      user: User.fromJson(json['user'] as Map<String, dynamic>),
+    CampaignIdsResponse._fromServer(
+      serverUser: json['user'] == null
+          ? null
+          : User.fromJson(json['user'] as Map<String, dynamic>),
       campaigns: json['campaigns'] == null
           ? const []
           : _parseCampaignIds(json['campaigns'] as List?),

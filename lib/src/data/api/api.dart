@@ -106,7 +106,7 @@ class Api {
         bool giveUp() {
           if (!retry || (stopRetry != null && stopRetry())) return true;
           if (retryClass == RetryClass.permanent) return true;
-          if (retryClass == RetryClass.server && !retryServerErrors) return true;
+          if (retryClass == RetryClass.server && !retryServerErrors) { return true; }
           if (attempt >= retryDelays.length) return true;
           return Clock.now().add(retryDelays[attempt]).isAfter(deadline);
         }
@@ -135,7 +135,7 @@ class Api {
         }
         continue;
       }
-      if (serverError != null) _reportRepeatedServerError(serverError, serverTrace);
+      if (serverError != null) { _reportRepeatedServerError(serverError, serverTrace); }
       // Outside the retry try/catch on purpose: a listener that throws must
       // never turn a delivered request into a failure, nor make it re-send.
       if (signalSuccess) {
@@ -404,7 +404,7 @@ class Api {
       response,
       message: 'Deferred /event response unreadable',
       section: 'OutboxDispatcher.response',
-    )?.user;
+    )?.serverUser;
   }
 
   /// The answer of a delivered `/event`, or null when there is nothing to

@@ -137,7 +137,7 @@ class GravityRepo {
               throw const FormatException('Modal impression fingerprint missing');
             }
             // Shown under another key: it stays queued for that key.
-            if (fingerprint != _fingerprint(apiKey)) throw const OutboxNamespaceChanged();
+            if (fingerprint != _fingerprint(apiKey)) { throw const OutboxNamespaceChanged(); }
             await _api.triggerEventUrl(url, deferred: true, apiKey: apiKey);
           }
           InAppPresentationGate.instance.acknowledged(
@@ -180,7 +180,7 @@ class GravityRepo {
     try {
       await _prepareAndSendDeferredEvent(entry, epoch, checkNamespace, post);
     } catch (error, stackTrace) {
-      if (sent || error is OutboxNamespaceChanged || error is OutboxNotSent) rethrow;
+      if (sent || error is OutboxNamespaceChanged || error is OutboxNotSent) { rethrow; }
       // Not the event's failure, but the session's: reported as /visit's
       // are (network failures are skipped by the report policy, the rest
       // once per launch), never by the outbox.
@@ -495,7 +495,7 @@ class GravityRepo {
       }
       await _finalizeSession(
         customUser,
-        response.user,
+        response.serverUser,
         ownership.completer,
         _hasUserIdentity(known) ? raisedGen : ownership.generation,
       );
@@ -647,7 +647,7 @@ class GravityRepo {
     if (!identityChanged || !_hasUserIdentity(known)) return resolved;
     final ses = resolved?.ses;
     if (known!.ses != null || ses == null) return known;
-    if (resolved!.uid != known.uid || resolved.custom != known.custom) return known;
+    if (resolved!.uid != known.uid || resolved.custom != known.custom) { return known; }
     return User(uid: known.uid, custom: known.custom, ses: ses, attributes: known.attributes);
   }
 
@@ -671,7 +671,7 @@ class GravityRepo {
 
       await _finalizeSession(
         customUser,
-        response.user,
+        response.serverUser,
         ownership.completer,
         ownership.generation,
       );
@@ -720,7 +720,7 @@ class GravityRepo {
 
     final response = await _chooseBatcher.schedule(requestData);
 
-    await _sessionManager.saveUser(customUser, response.user, capturedGen);
+    await _sessionManager.saveUser(customUser, response.serverUser, capturedGen);
     return response;
   }
 
@@ -754,7 +754,7 @@ class GravityRepo {
 
     final response = await _chooseBatcher.schedule(requestData);
 
-    await _sessionManager.saveUser(customUser, response.user, capturedGen);
+    await _sessionManager.saveUser(customUser, response.serverUser, capturedGen);
     return response;
   }
 
@@ -791,7 +791,7 @@ class GravityRepo {
         rules: rules,
       );
 
-      await _finalizeSession(customUser, response.user, ownership.completer, ownership.generation);
+      await _finalizeSession(customUser, response.serverUser, ownership.completer, ownership.generation);
       return response;
     } catch (error, stackTrace) {
       _handleSessionFailure(ownership.completer, error, stackTrace);
@@ -1122,7 +1122,7 @@ class GravityRepo {
         await runWave(waves.first, userOverride: adoptedUser);
         await _sessionManager.saveUser(
           null,
-          results[waves.first.first]!.user,
+          results[waves.first.first]!.serverUser,
           capturedGen,
         );
         if (completer != null) {
@@ -1143,7 +1143,7 @@ class GravityRepo {
       if (isSessionUser) {
         // Adopt before releasing the gate, or a woken waiter would still see
         // no session and fire another anonymous call.
-        await _sessionManager.saveUser(null, results.first!.user, capturedGen);
+        await _sessionManager.saveUser(null, results.first!.serverUser, capturedGen);
       }
       if (completer != null) {
         _sessionManager.completeSessionInitialization(completer);
@@ -1270,10 +1270,10 @@ class GravityRepo {
 
       if (matchingCampaign != null) {
         results.add(
-          ContentResponse(user: batchResponse.user, data: [matchingCampaign]),
+          batchResponse.withData([matchingCampaign]),
         );
       } else {
-        results.add(ContentResponse(user: batchResponse.user, data: const []));
+        results.add(batchResponse.withData(const []));
       }
     }
 
@@ -1310,7 +1310,7 @@ class GravityRepo {
         rules: rules,
       );
 
-      await _finalizeSession(customUser, content.user, ownership.completer, ownership.generation);
+      await _finalizeSession(customUser, content.serverUser, ownership.completer, ownership.generation);
 
       return GravityDataResponse(data: content, json: json);
     } catch (error, stackTrace) {
@@ -1357,7 +1357,7 @@ class GravityRepo {
         rules: rules,
       );
 
-      await _finalizeSession(customUser, content.user, ownership.completer, ownership.generation);
+      await _finalizeSession(customUser, content.serverUser, ownership.completer, ownership.generation);
 
       return GravityDataResponse(data: content, json: json);
     } catch (error, stackTrace) {

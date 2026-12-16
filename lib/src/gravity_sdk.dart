@@ -679,7 +679,9 @@ class GravitySDK {
         }
         final scope = GravityRepo.impressionScope(
           section,
-          user ?? response.user,
+          user ??
+              SessionManager.instance.getCachedUser() ??
+              SessionManager.instance.observedUser ?? response.user,
         );
         final id = campaign.payload.first.campaignId;
         reservation = _presentationGate.reserve(
