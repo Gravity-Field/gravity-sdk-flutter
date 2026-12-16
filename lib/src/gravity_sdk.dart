@@ -479,7 +479,9 @@ class GravitySDK {
           if (reservation == null) {
             return ContentResponse(user: user ?? const User());
           }
-          return getContentByCampaignId(campaignId: id, pageContext: ctx);
+          return _getContentByCampaignId(
+            campaignId: id, pageContext: ctx, requireRootForLoad: true,
+          );
         },
         extractCampaigns: (result) => result.data,
         section: 'GravitySDK.trackView',
@@ -790,7 +792,9 @@ class GravitySDK {
           if (reservation == null) {
             return ContentResponse(user: user ?? const User());
           }
-          return getContentByCampaignId(campaignId: id, pageContext: ctx);
+          return _getContentByCampaignId(
+            campaignId: id, pageContext: ctx, requireRootForLoad: true,
+          );
         },
         extractCampaigns: (result) => result.data,
         section: 'GravitySDK.triggerEvent',
@@ -961,6 +965,15 @@ class GravitySDK {
     required String campaignId,
     required PageContext pageContext,
     List<RtRule>? rules,
+  }) => _getContentByCampaignId(
+    campaignId: campaignId, pageContext: pageContext, rules: rules,
+  );
+
+  Future<ContentResponse> _getContentByCampaignId({
+    required String campaignId,
+    required PageContext pageContext,
+    List<RtRule>? rules,
+    bool requireRootForLoad = false,
   }) async {
     _checkIsInitialized();
     final identityVersion = IdentityVersion.current;
@@ -976,6 +989,14 @@ class GravitySDK {
 
     if (identityVersion != IdentityVersion.current) {
       return ContentResponse(user: const User());
+    }
+
+    // Automatic selection skips the entire candidate when its selected
+    // variation has no root. Manual and headless loads keep their own policy.
+    if (requireRootForLoad && resolveRootContent(
+      content.data.firstOrNull?.payload.firstOrNull?.contents ?? const [],
+    ) == null) {
+      return content;
     }
 
     for (final campaign in content.data) {

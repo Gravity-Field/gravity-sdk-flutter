@@ -9,9 +9,7 @@ part of 'content_response.dart';
 ContentResponse _$ContentResponseFromJson(Map<String, dynamic> json) =>
     ContentResponse(
       user: User.fromJson(json['user'] as Map<String, dynamic>),
-      data:
-          (json['data'] as List<dynamic>?)
-              ?.map((e) => Campaign.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          const [],
+      data: json['data'] == null
+          ? const []
+          : _parseCampaigns(json['data'] as List?),
     );

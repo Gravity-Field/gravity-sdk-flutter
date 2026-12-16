@@ -6,6 +6,7 @@ import 'package:dio/dio.dart' show DioException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/api/api.dart';
+import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/prefs/prefs.dart';
 import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
@@ -22,7 +23,7 @@ void main() {
   final recordedBodies = <Map<String, dynamic>>[];
   final recordedRequests = <({String method, String path})>[];
   var respondWithStatus = 200;
-  List<Map<String, dynamic>>? nextResponseCampaigns;
+  List<Object?>? nextResponseCampaigns;
   Duration? nextResponseDelay;
 
   Map<String, dynamic> payloadFor(String campaignId, {String decisionId = 'dec'}) => {
@@ -55,6 +56,7 @@ void main() {
   }
 
   setUpAll(() async {
+    ErrorReporter.disableNetworkForTests = true;
     // Must run before the first getContent* call: the delay is baked into the
     // late-final batcher. A wide window keeps concurrent test calls merged.
     GravityRepo.chooseBatchDelay = const Duration(milliseconds: 80);
@@ -175,6 +177,102 @@ void main() {
     expect(r1.data.single.selector, 'merge-1');
     expect(r2.data.single.selector, 'merge-2');
   });
+
+  test('malformed content preserves both merged choose callers', () async {
+    Map<String, dynamic> content(String id, Object variables) => {
+      'contentId': id,
+      'deliveryMethod': 'inline',
+      'contentType': 'native',
+      'variables': variables,
+    };
+    nextResponseCampaigns = [
+      {
+        'selector': 'malformed',
+        'payload': [
+          payloadFor('first')
+            ..['contents'] = [
+              content('before', <String, dynamic>{}),
+              content('bad', 'not-an-object'),
+              content('after', <String, dynamic>{}),
+            ],
+        ],
+      },
+      {
+        'selector': 'healthy',
+        'payload': [
+          payloadFor('second')
+            ..['contents'] = [content('other', <String, dynamic>{})],
+        ],
+      },
+    ];
+    final results = await Future.wait([choose('malformed'), choose('healthy')]);
+    expect(recordedRequests, [(method: 'POST', path: '/choose')]);
+    expect(
+      results.first.data.single.payload.single.contents.map((c) => c.contentId),
+      ['before', 'after'],
+    );
+    expect(
+      results.last.data.single.payload.single.contents.single.contentId,
+      'other',
+    );
+  });
+
+  for (final scenario in [
+    (
+      name: 'campaign non-list payload',
+      variation: false,
+      bad: <String, dynamic>{'selector': 'bad', 'payload': 'bad'},
+    ),
+    (name: 'campaign non-object entry', variation: false, bad: null),
+    (
+      name: 'variation string contents',
+      variation: true,
+      bad: payloadFor('bad')..['contents'] = 'bad',
+    ),
+    (
+      name: 'variation null contents',
+      variation: true,
+      bad: payloadFor('bad')..['contents'] = null,
+    ),
+    (
+      name: 'variation missing campaignId',
+      variation: true,
+      bad: payloadFor('bad')..remove('campaignId'),
+    ),
+    (name: 'variation non-object entry', variation: true, bad: 'bad'),
+  ]) {
+    test(
+      'malformed ${scenario.name} preserves both merged choose callers',
+      () async {
+        final survivors = {
+          'selector': 'survivors',
+          'payload': [
+            payloadFor('before'),
+            if (scenario.variation) scenario.bad,
+            payloadFor('after'),
+          ],
+        };
+        nextResponseCampaigns = [
+          if (!scenario.variation) scenario.bad,
+          survivors,
+          {
+            'selector': 'healthy',
+            'payload': [payloadFor('other')],
+          },
+        ];
+        final results = await Future.wait([
+          choose('survivors'),
+          choose('healthy'),
+        ]);
+        expect(recordedRequests, [(method: 'POST', path: '/choose')]);
+        expect(results.first.data.single.payload.map((v) => v.campaignId), [
+          'before',
+          'after',
+        ]);
+        expect(results.last.data.single.payload.single.campaignId, 'other');
+      },
+    );
+  }
 
   test('identical concurrent calls are deduplicated into one POST and share one response', () async {
     final f1 = choose('dup');

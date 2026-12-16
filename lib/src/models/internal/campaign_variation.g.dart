@@ -12,7 +12,5 @@ CampaignVariation _$CampaignVariationFromJson(Map<String, dynamic> json) =>
       experienceId: json['experienceId'] as String,
       variationId: json['variationId'] as String,
       decisionId: json['decisionId'] as String,
-      contents: (json['contents'] as List<dynamic>)
-          .map((e) => CampaignContent.fromJson(e as Map<String, dynamic>))
-          .toList(),
+      contents: _parseContents(json['contents'] as List),
     );

@@ -1,4 +1,5 @@
 import 'package:json_annotation/json_annotation.dart';
+import '../../utils/response_parsing.dart';
 import 'campaign_content.dart';
 
 part 'campaign_variation.g.dart';
@@ -9,6 +10,7 @@ class CampaignVariation {
   final String experienceId;
   final String variationId;
   final String decisionId;
+  @JsonKey(fromJson: _parseContents)
   final List<CampaignContent> contents;
 
   CampaignVariation({
@@ -21,3 +23,6 @@ class CampaignVariation {
 
   factory CampaignVariation.fromJson(Map<String, dynamic> json) => _$CampaignVariationFromJson(json);
 }
+
+List<CampaignContent> _parseContents(List<dynamic> contents) =>
+    parseResponseEntries(contents, CampaignContent.fromJson, unit: 'content');

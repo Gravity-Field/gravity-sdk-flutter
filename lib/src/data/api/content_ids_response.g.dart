@@ -9,11 +9,9 @@ part of 'content_ids_response.dart';
 CampaignIdsResponse _$CampaignIdsResponseFromJson(Map<String, dynamic> json) =>
     CampaignIdsResponse(
       user: User.fromJson(json['user'] as Map<String, dynamic>),
-      campaigns:
-          (json['campaigns'] as List<dynamic>?)
-              ?.map((e) => CampaignId.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          const [],
+      campaigns: json['campaigns'] == null
+          ? const []
+          : _parseCampaignIds(json['campaigns'] as List?),
     );
 
 CampaignId _$CampaignIdFromJson(Map<String, dynamic> json) => CampaignId(
