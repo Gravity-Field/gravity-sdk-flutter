@@ -656,6 +656,9 @@ class GravityRepo {
     required PageContext pageContext,
     required Options options,
   }) async {
+    final apiKey = GravitySDK.instance.apiKey;
+    final section = GravitySDK.instance.section;
+    final address = _api.baseUrl;
     final ownership = _SessionOwnership(
       _startSessionInitializationIfFirst(customUser),
       // Generation before the user snapshot: if a reset lands between the
@@ -667,7 +670,8 @@ class GravityRepo {
     try {
       final user = await _resolveSessionUser(customUser, ownership);
       final context = await _mixPageContextAttributes(pageContext);
-      final response = await _api.visit(user, context, options);
+      final response = await _api.visit(user, context, options,
+        apiKey: apiKey, section: section, address: address);
 
       await _finalizeSession(
         customUser,

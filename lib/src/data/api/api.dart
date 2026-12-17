@@ -335,11 +335,17 @@ class Api {
     return ContentResponse.fromJson(_jsonObject(response.data));
   }
 
-  Future<CampaignIdsResponse> visit(User? user, PageContext context, Options options) async {
+  Future<CampaignIdsResponse> visit(
+    User? user, PageContext context, Options options, {
+    String? apiKey, String? section, String? address,
+  }) async {
+    final capturedKey = apiKey ?? GravitySDK.instance.apiKey;
+    final capturedSection = section ?? GravitySDK.instance.section;
+    final capturedAddress = address ?? baseUrl;
     final device = await DeviceUtils.instance.getDevice();
 
     final data = {
-      'sec': GravitySDK.instance.section,
+      'sec': capturedSection,
       'device': device.toJson(),
       'type': 'screenview',
       'user': user?.toJson(),
@@ -348,7 +354,7 @@ class Api {
     };
 
     final response = await _withRetry(
-      () => _send('$baseUrl/visit', data: data, options: _callerReports),
+      () => _send('$capturedAddress/visit', data: data, options: _eventOptions(capturedKey)),
     );
     return CampaignIdsResponse.fromJson(_jsonObject(response.data));
   }
