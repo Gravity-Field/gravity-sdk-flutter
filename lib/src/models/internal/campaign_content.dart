@@ -1,6 +1,7 @@
 import 'package:json_annotation/json_annotation.dart';
 
 import '../../data/error_reporting/error_reporter.dart';
+import '../../utils/response_parsing.dart';
 import '../actions/event.dart';
 import 'content_custom.dart';
 import 'delivery_type.dart';
@@ -26,6 +27,7 @@ class CampaignContent {
   final Variables variables;
   final ContentCustom? custom;
   final Products? products;
+  @JsonKey(fromJson: _parseContentEvents)
   final List<Event>? events;
   final int? step;
 
@@ -70,3 +72,10 @@ class CampaignContent {
 
 Variables _variablesFromJson(Map<String, dynamic>? json) =>
     json == null ? Variables() : Variables.fromJson(json);
+
+List<Event>? _parseContentEvents(List<dynamic>? events) => events == null
+    ? null
+    : parseResponseEntries(events, (json) {
+        if (json['type'] is! String) throw const FormatException('Invalid event type');
+        return Event.fromJson(json);
+      }, unit: 'content event');

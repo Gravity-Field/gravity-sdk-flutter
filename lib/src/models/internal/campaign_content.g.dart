@@ -28,9 +28,7 @@ CampaignContent _$CampaignContentFromJson(Map<String, dynamic> json) =>
       products: json['products'] == null
           ? null
           : Products.fromJson(json['products'] as Map<String, dynamic>),
-      events: (json['events'] as List<dynamic>?)
-          ?.map((e) => Event.fromJson(e as Map<String, dynamic>))
-          .toList(),
+      events: _parseContentEvents(json['events'] as List?),
       step: (json['step'] as num?)?.toInt(),
     );
 

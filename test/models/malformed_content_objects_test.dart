@@ -88,7 +88,7 @@ void main() {
           expect(
             response.data.first.payload.single.contents.map((c) => c.contentId),
             // Elements already recover locally by becoming unknown.
-            entry.key.startsWith('element ')
+            entry.key.startsWith('element ') || entry.key == 'event item' || (entry.key == 'events' && bad is List)
                 ? ['before', 'bad', 'after']
                 : ['before', 'after'],
           );
