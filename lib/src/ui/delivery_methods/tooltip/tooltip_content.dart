@@ -306,6 +306,9 @@ class _TooltipContentState extends State<TooltipContent>
                   style?.contentAlignment?.toCrossAxisAlignment() ??
                   CrossAxisAlignment.start,
               onClickCallback: (element, action) {
+                // Tooltips have no active form session. Guard the fallback's
+                // new unknown-action close until its owner removes the widget.
+                if (action.action == Action.unknown && _closing) return;
                 if (widget.onAction != null) {
                   widget.onAction!(
                     action,
@@ -320,6 +323,7 @@ class _TooltipContentState extends State<TooltipContent>
                 ).handeOnClick(action, context);
                 if (action.action == Action.close ||
                     shouldAutoCloseOnClick(action)) {
+                  if (action.action == Action.unknown) _closing = true;
                   widget.onDismiss();
                 }
               },

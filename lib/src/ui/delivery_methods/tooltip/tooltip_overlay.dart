@@ -532,6 +532,8 @@ class _TooltipOpening extends PopEntry<Object?> {
       campaign: campaign,
       impression: impression,
     ).handeOnClick(action, context);
+    // Tooltips have no active form session; unknown clicks may dismiss them.
+    // close() marks closing synchronously, so repeated taps are ignored above.
     if (forceDismiss || shouldAutoCloseOnClick(action)) close();
   }
 

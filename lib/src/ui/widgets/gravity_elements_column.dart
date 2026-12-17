@@ -151,18 +151,18 @@ class GravityElementsColumn extends StatelessWidget {
 bool shouldSnackbarCloseOnClick(OnClick onClick) =>
     onClick.closeOnClick && onClick.action != Action.openStep;
 
-/// Action-level auto-close gate: submitForm and unknown are dead buttons per
-/// spec §2.3 regardless of closeOnClick; openStep replaces the content itself.
+/// Unknown actions honor closeOnClick outside an active form session.
+/// SubmitForm owns form completion; openStep owns navigation. Callers with a
+/// form session must keep ignoring unknown actions to preserve its draft.
 bool shouldAutoCloseOnClick(OnClick onClick) {
   return onClick.closeOnClick &&
       onClick.action != Action.openStep &&
-      onClick.action != Action.submitForm &&
-      onClick.action != Action.unknown;
+      onClick.action != Action.submitForm;
 }
 
 /// Button-scoped variant for modal/bottom sheet/full screen, which always
 /// auto-popped only on button clicks. Tooltip and snackbar images historically
-/// dismiss on any clickable element — they use [shouldAutoCloseOnClick].
+/// dismiss on any clickable element. Snackbar uses [shouldSnackbarCloseOnClick].
 bool shouldAutoPopOnClick(Element element, OnClick onClick) {
   return element.type == ElementType.button && shouldAutoCloseOnClick(onClick);
 }

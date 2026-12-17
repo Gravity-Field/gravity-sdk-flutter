@@ -527,10 +527,13 @@ void main() {
       );
     });
 
-    test('returns false for submit-form, unknown, and open-step actions', () {
+    test('returns true for an unknown action with closeOnClick', () {
+      expect(shouldAutoPopOnClick(button, OnClick(action: Action.unknown)), isTrue);
+    });
+
+    test('returns false for submit-form and open-step actions', () {
       for (final action in [
         Action.submitForm,
-        Action.unknown,
         Action.openStep,
       ]) {
         expect(

@@ -32,6 +32,7 @@ class BottomSheetContent extends StatefulWidget {
 
 class _BottomSheetContentState extends State<BottomSheetContent> {
   late final OnClickHandler onClickHandler;
+  bool _closingUnknownAction = false;
   late final ModalImpression impression;
 
   @override
@@ -112,6 +113,18 @@ class _BottomSheetContentState extends State<BottomSheetContent> {
                         CrossAxisAlignment.center,
                     mainAxisSize: MainAxisSize.min,
                     onClickCallback: (element, action) {
+                      if (action.action == Action.unknown) {
+                        // A session spans every campaign step, including steps
+                        // without inputs. Keep its draft and ignore stale taps.
+                        if (widget.session?.hasFormElements == true ||
+                            _closingUnknownAction ||
+                            ModalRoute.isCurrentOf(context) == false) {
+                          return;
+                        }
+                        if (shouldAutoPopOnClick(element, action)) {
+                          _closingUnknownAction = true;
+                        }
+                      }
                       final shouldPop = shouldAutoPopOnClick(element, action);
                       onClickHandler.handeOnClick(
                         action,

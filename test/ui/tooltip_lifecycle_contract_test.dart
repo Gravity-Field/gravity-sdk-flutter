@@ -7,6 +7,7 @@ import 'package:gravity_sdk/src/ui/delivery_methods/tooltip/tooltip_overlay.dart
 import 'package:gravity_sdk/src/utils/logger.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/tooltip/tooltip_content.dart';
+import 'package:gravity_sdk/src/ui/widgets/gravity_elements_column.dart';
 import 'package:gravity_sdk/src/utils/modal_impression.dart';
 import 'package:flutter/services.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/tooltip/tooltip_strings.dart';
@@ -142,7 +143,7 @@ void main() {
     }
   }
 
-  for (final action in ['copy', 'open_step']) {
+  for (final action in ['copy', 'open_step', 'future']) {
     testWidgets('waiting tooltip survives normal close by $action with one close event', (tester) async {
       final raw = campaignJson['payload'][0]['contents'][0] as Map;
       raw['variables']['onClose'] = {'action': 'close'};
@@ -203,6 +204,64 @@ void main() {
   }
 
   for (final closeOnClick in [false, true]) {
+    for (final fallback in [false, true]) {
+      for (final kind in ['text', 'button']) {
+        for (final malformed in [false, true]) {
+          testWidgets('unknown tooltip close=$closeOnClick fallback=$fallback kind=$kind malformed=$malformed', (tester) async {
+            final raw = campaignJson['payload'][0]['contents'][0] as Map;
+            raw['variables']['onClose'] = {'action': 'close'};
+            raw['variables']['elements'] = [{
+              'type': kind, 'text': 'Unknown tooltip', 'style': <String, dynamic>{},
+              'onClick': {'action': malformed ? 'submit_form' : 'future', 'closeOnClick': closeOnClick},
+            }];
+            raw['events'] = [
+              {'type': 'close', 'urls': []},
+              {'type': 'future', 'urls': ['http://127.0.0.1:1/must-not-fire']},
+            ];
+            // A form elsewhere does not create an active form binding for a tooltip.
+            campaignJson['payload'][0]['contents'].add(<String, Object>{
+              ...raw.cast<String, Object>(), 'contentId': 'form', 'deliveryMethod': 'modal',
+              'variables': {'elements': [{'type': 'text-input', 'attributeName': 'answer'}]},
+            });
+            campaign = Campaign.fromJson(campaignJson);
+            content = campaign.payload.first.contents.first;
+            final tracked = <List<String>>[];
+            GravityRepo.triggerEventUrlsObserver = tracked.add;
+            await mount(tester);
+            var dismissals = 0;
+            if (fallback) {
+              final overlay = Overlay.of(host);
+              final entry = OverlayEntry(builder: (_) => TooltipContent(
+                content: content, campaign: campaign, config: TooltipConfig(position: TooltipPosition.top),
+                selector: 'tip', onDismiss: () => dismissals++,
+              ));
+              overlay.insert(entry);
+              addTearDown(() { entry.remove(); entry.dispose(); });
+            } else {
+              TooltipOverlay.show(context: host, content: content, campaign: campaign,
+                config: TooltipConfig(position: TooltipPosition.top), selector: 'tip');
+            }
+            await settle(tester);
+            tracked.clear();
+            // Keep the callback so it can also be invoked during removal.
+            final column = tester.widget<GravityElementsColumn>(find.byType(GravityElementsColumn));
+            final element = content.variables.elements!.single;
+            await tester.tap(find.text('Unknown tooltip'));
+            column.onClickCallback(element, element.onClick!);
+            await settle(tester);
+            final closes = closeOnClick && !malformed;
+            if (fallback) {
+              expect(dismissals, closes ? 1 : 0);
+              expect(tracked, isEmpty);
+            } else {
+              expect(find.text('Unknown tooltip'), closes ? findsNothing : findsOneWidget);
+              expect(events.whereType<ContentCloseEvent>(), hasLength(closes ? 1 : 0));
+              expect(tracked, closes ? [[]] : []);
+            }
+          });
+        }
+      }
+    }
     testWidgets('missing open_step tooltip closes=$closeOnClick', (tester) async {
       final raw = campaignJson['payload'][0]['contents'][0] as Map;
       raw['variables']['onClose'] = {'action': 'close'};
