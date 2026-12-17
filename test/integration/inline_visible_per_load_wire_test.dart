@@ -69,7 +69,7 @@ void main() {
   });
   tearDownAll(() => server.close(force: true));
 
-  for (final mode in ['context']) {
+  for (final mode in ['context', 'rules']) {
     testWidgets('default detector interval counts each $mode load once through remount and scroll', (tester) async {
       expect(interval, const Duration(milliseconds: 500));
       final scroll = ScrollController();

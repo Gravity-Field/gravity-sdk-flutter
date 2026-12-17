@@ -56,6 +56,7 @@ class _GravityInlineWidgetState extends State<GravityInlineWidget> {
 
   Object? _snapshotRequest() => snapshotRequestValue({
     'selector': widget.selector,
+    'rules': widget.rules,
     'pageContext': widget.pageContext,
   });
 
