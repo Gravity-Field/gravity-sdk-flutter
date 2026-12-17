@@ -162,7 +162,12 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
             },
             itemBuilder: (context, index) {
               final item = items[index];
-              return InlineContent(content: item.content, campaign: item.campaign);
+              return InlineContent(
+                key: ObjectKey(item),
+                content: item.content,
+                campaign: item.campaign,
+                listImpressionState: item.impressionState,
+              );
             },
           ),
         ),
@@ -182,6 +187,7 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
 }
 
 class _CampaignItem {
+  final impressionState = InlineListImpressionState();
   final Campaign campaign;
   final CampaignContent content;
 

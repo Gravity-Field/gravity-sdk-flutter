@@ -6,11 +6,17 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../../../utils/content_events_service.dart';
 import '../../widgets/gravity_elements_column.dart';
 
+class InlineListImpressionState {
+  bool hasImpression = false;
+  bool hasBeenVisible = false;
+}
+
 class InlineContent extends StatefulWidget {
   final CampaignContent content;
   final Campaign campaign;
+  final InlineListImpressionState? listImpressionState;
 
-  const InlineContent({super.key, required this.content, required this.campaign});
+  const InlineContent({super.key, required this.content, required this.campaign, this.listImpressionState});
 
   @override
   State<InlineContent> createState() => _InlineContentState();
@@ -27,6 +33,10 @@ class _InlineContentState extends State<InlineContent> {
     onClickHandler = OnClickHandler(campaign: widget.campaign, content: widget.content);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final state = widget.listImpressionState;
+      if (state?.hasImpression == true) return;
+      if (state != null) state.hasImpression = true;
       ContentEventsService.instance.sendContentImpression(campaign: widget.campaign, content: widget.content);
     });
   }
@@ -44,13 +54,17 @@ class _InlineContentState extends State<InlineContent> {
     final cornerRadius = container?.style?.cornerRadius ?? 0;
 
     return VisibilityDetector(
-      key: ValueKey(contentId),
+      key: widget.listImpressionState == null
+          ? ValueKey(contentId)
+          : ObjectKey(widget.listImpressionState),
       onVisibilityChanged: (info) {
-        if (_hasBeenVisible) return;
+        if (!mounted || _hasBeenVisible || widget.listImpressionState?.hasBeenVisible == true) return;
 
         var visiblePercentage = info.visibleFraction * 100;
         if (visiblePercentage >= 50) {
           _hasBeenVisible = true;
+          final state = widget.listImpressionState;
+          if (state != null) state.hasBeenVisible = true;
           ContentEventsService.instance.sendContentVisibleImpression(
             campaign: widget.campaign,
             content: widget.content,
