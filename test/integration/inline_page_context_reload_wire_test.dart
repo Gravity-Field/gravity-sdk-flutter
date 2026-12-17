@@ -76,6 +76,7 @@ void main() {
     WidgetTester tester,
     List<RtRule>? value, {
     String selector = 'slot',
+    String? placeholderId = 'first',
     PageContext context = page,
   }) => tester.pumpWidget(
     MaterialApp(
@@ -83,6 +84,7 @@ void main() {
         body: GravityInlineWidget(
           key: const ValueKey('inline'),
           selector: selector,
+          placeholderId: placeholderId,
           pageContext: context,
           rules: value,
           onLoaded: () => loaded++,
@@ -143,7 +145,8 @@ void main() {
                     'variationId': 'v',
                     'decisionId': 'd',
                     'contents': [
-                      {
+                      for (final placeholder in ['first', 'second']) {
+                        'placeholderId': placeholder,
                         'contentId': sameContent
                             ? 'inline-same'
                             : 'inline-$value',
@@ -232,7 +235,7 @@ void main() {
       'nested': reverse ? {'y': 2, 'x': 1} : {'x': 1, 'y': 2},
     },
   );
-  for (final parameter in ['selector', 'pageContext']) {
+  for (final parameter in ['selector', 'pageContext', 'placeholderId']) {
     testWidgets(
       '$parameter change reloads once with a fresh impression for identical content',
       (tester) async {
@@ -245,6 +248,7 @@ void main() {
           tester,
           rules(parameter == 'rules' ? 'B' : 'A'),
           selector: parameter == 'selector' ? 'replacement' : 'slot',
+          placeholderId: parameter == 'placeholderId' ? 'second' : 'first',
           context: detailedPage(
             location: parameter == 'pageContext' ? '/changed' : '/original',
           ),
@@ -278,6 +282,7 @@ void main() {
             tester,
             rules(parameter == 'rules' ? 'B' : 'A'),
             selector: parameter == 'selector' ? 'replacement' : 'slot',
+            placeholderId: parameter == 'placeholderId' ? 'second' : 'first',
             context: detailedPage(
               location: parameter == 'pageContext' ? '/changed' : '/original',
             ),
