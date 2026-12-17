@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:gravity_sdk/src/models/actions/product_event.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
+import 'package:gravity_sdk/src/utils/modal_impression.dart';
 
 class _ProductBuilder extends ProductWidgetBuilder {
   const _ProductBuilder();
@@ -30,6 +31,9 @@ Widget _subject({
   double width = 320,
   GridSettings? settings,
   ProductContainerType type = ProductContainerType.grid,
+  bool nullSlotIds = false,
+  List<String?>? slotIds,
+  ModalImpression? opening,
 }) {
   final products = Products(
     strategyId: 'strategy',
@@ -40,7 +44,7 @@ Widget _subject({
         item: const {},
         fallback: false,
         strId: index,
-        slotId: '$index',
+        slotId: slotIds != null ? slotIds[index] : nullSlotIds ? null : '$index',
         events: tracking
             ? [
                 ProductEvent.fromJson({
@@ -67,7 +71,8 @@ Widget _subject({
         alignment: Alignment.topCenter,
         child: SizedBox(
           width: width,
-          child: GravityProductsContainer(
+          child: Builder(builder: (context) {
+            final container = GravityProductsContainer(
             element: Element(
               type: ElementType.productsContainer,
               style: Style(
@@ -89,7 +94,11 @@ Widget _subject({
               ],
             }),
             content: content,
-          ),
+            );
+            return opening == null ? container : ModalImpressionScope(
+              impression: opening, child: container,
+            );
+          }),
         ),
       ),
     ),
@@ -97,6 +106,47 @@ Widget _subject({
 }
 
 void main() {
+  for (final type in ProductContainerType.values) {
+    testWidgets('fallback identity cannot collide with real IDs in $type', (tester) async {
+      final impressions = <ProductImpressionEvent>[];
+      GravitySDK.instance.gravityEventCallback = (event) {
+        if (event is ProductImpressionEvent) impressions.add(event);
+      };
+      addTearDown(() => GravitySDK.instance.gravityEventCallback = null);
+      await tester.pumpWidget(_subject(
+        size: GravitySize(width: null, height: type == ProductContainerType.row ? 80 : null),
+        type: type, slotIds: [null, '0', null, '0'], tracking: true,
+      ));
+      await tester.pump();
+      expect(impressions, hasLength(3), reason: 'real slot IDs still deduplicate');
+    });
+    testWidgets('null slot IDs count separately once per showing in $type', (tester) async {
+      final impressions = <ProductImpressionEvent>[];
+      GravitySDK.instance.gravityEventCallback = (event) {
+        if (event is ProductImpressionEvent) impressions.add(event);
+      };
+      addTearDown(() => GravitySDK.instance.gravityEventCallback = null);
+      var opening = ModalImpression(onVisible: () async {});
+      Future<void> mount() => tester.pumpWidget(_subject(
+        size: GravitySize(width: null, height: type == ProductContainerType.row ? 80 : null),
+        type: type, nullSlotIds: true, tracking: true, opening: opening,
+      ));
+      await mount();
+      await tester.pump();
+      expect(impressions, hasLength(4));
+      final keys = tester.widgetList<VisibilityDetector>(find.byType(VisibilityDetector)).map((w) => w.key).toSet();
+      expect(keys, hasLength(4));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await mount();
+      await tester.pump();
+      expect(impressions, hasLength(4), reason: 'remount keeps the showing ledger');
+      opening = ModalImpression(onVisible: () async {});
+      await tester.pumpWidget(const SizedBox.shrink());
+      await mount();
+      await tester.pump();
+      expect(impressions, hasLength(8), reason: 'new showing starts a new ledger');
+    });
+  }
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     PackageInfo.setMockInitialValues(

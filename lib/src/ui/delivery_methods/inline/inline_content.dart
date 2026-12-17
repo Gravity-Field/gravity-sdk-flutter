@@ -4,9 +4,11 @@ import 'package:gravity_sdk/src/utils/on_click_handler.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../utils/content_events_service.dart';
+import '../../../utils/product_impression_ledger.dart';
 import '../../widgets/gravity_elements_column.dart';
 
 class InlineListImpressionState {
+  final productImpressions = ProductImpressionLedger();
   bool hasImpression = false;
   bool hasBeenVisible = false;
 }
@@ -23,6 +25,7 @@ class InlineContent extends StatefulWidget {
 }
 
 class _InlineContentState extends State<InlineContent> {
+  late final _productImpressions = widget.listImpressionState?.productImpressions ?? ProductImpressionLedger();
   late final OnClickHandler onClickHandler;
   bool _hasBeenVisible = false;
 
@@ -94,15 +97,18 @@ class _InlineContentState extends State<InlineContent> {
         clipBehavior: Clip.hardEdge,
         child: SingleChildScrollView(
           physics: const NeverScrollableScrollPhysics(),
-          child: GravityElementsColumn(
-            content: widget.content,
-            campaign: widget.campaign,
-            products: products,
-            formsEnabled: false,
-            crossAxisAlignment: container?.style?.contentAlignment?.toCrossAxisAlignment() ?? CrossAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            onClickCallback: (element, action) =>
-                onClickHandler.handeOnClick(action, context),
+          child: ProductImpressionScope(
+            ledger: _productImpressions,
+            child: GravityElementsColumn(
+              content: widget.content,
+              campaign: widget.campaign,
+              products: products,
+              formsEnabled: false,
+              crossAxisAlignment: container?.style?.contentAlignment?.toCrossAxisAlignment() ?? CrossAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              onClickCallback: (element, action) =>
+                  onClickHandler.handeOnClick(action, context),
+            ),
           ),
         ),
       ),

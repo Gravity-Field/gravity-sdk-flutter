@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart' hide Element;
 import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/utils/product_events_service.dart';
+import 'package:gravity_sdk/src/utils/modal_impression.dart';
+import 'package:gravity_sdk/src/utils/product_impression_ledger.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../models/internal/product_container_type.dart';
@@ -26,7 +28,8 @@ class GravityProductsContainer extends StatefulWidget {
 }
 
 class _GravityProductsContainerState extends State<GravityProductsContainer> {
-  final Set<String> _visibleProductIds = {};
+  var _ownLedger = ProductImpressionLedger();
+  Set<Object> _visibleProductIds = {};
 
   static String _scopeOf(GravityProductsContainer container) => jsonEncode([
     container.content.contentId,
@@ -39,12 +42,15 @@ class _GravityProductsContainerState extends State<GravityProductsContainer> {
   void didUpdateWidget(covariant GravityProductsContainer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_scopeOf(oldWidget) != _scopeOf(widget)) {
-      _visibleProductIds.clear();
+      _ownLedger = ProductImpressionLedger();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final ledger = ProductImpressionScope.maybeOf(context) ??
+        ModalImpressionScope.maybeOf(context)?.productImpressions ?? _ownLedger;
+    _visibleProductIds = ledger.forScope(_scopeOf(widget));
     final slots = widget.products.slots;
 
     // A container without products takes no space at all: no configured
@@ -85,7 +91,7 @@ class _GravityProductsContainerState extends State<GravityProductsContainer> {
         scrollDirection: Axis.horizontal,
         itemCount: slots.length,
         itemBuilder: (context, index) {
-          return _buildProductItem(context, slots[index]);
+          return _buildProductItem(context, slots[index], index);
         },
         separatorBuilder: (context, index) {
           return const SizedBox(width: 8);
@@ -120,13 +126,13 @@ class _GravityProductsContainerState extends State<GravityProductsContainer> {
         ),
         itemCount: slots.length,
         itemBuilder: (context, index) {
-          return _buildProductItem(context, slots[index]);
+          return _buildProductItem(context, slots[index], index);
         },
       ),
     );
   }
 
-  Widget _buildProductItem(BuildContext context, Slot slot) {
+  Widget _buildProductItem(BuildContext context, Slot slot, int index) {
     final productBuilder = GravitySDK.instance.productWidgetBuilder;
 
     if (productBuilder == null) {
@@ -141,14 +147,14 @@ class _GravityProductsContainerState extends State<GravityProductsContainer> {
     );
 
     return VisibilityDetector(
-      key: ValueKey((_scopeOf(widget), slot.slotId)),
+      key: ValueKey((this, _scopeOf(widget), slot.slotId, index)),
       onVisibilityChanged: (info) {
-        final slotId = slot.slotId;
-        if (slotId == null || _visibleProductIds.contains(slotId)) return;
+        final Object identity = slot.slotId == null ? (index: index) : (slot: slot.slotId!);
+        if (!mounted || _visibleProductIds.contains(identity)) return;
 
         var visiblePercentage = info.visibleFraction * 100;
         if (visiblePercentage >= 50) {
-          _visibleProductIds.add(slotId);
+          _visibleProductIds.add(identity);
           ProductEventsService.instance.sendProductVisibleImpression(
             slot: slot,
             content: widget.content,

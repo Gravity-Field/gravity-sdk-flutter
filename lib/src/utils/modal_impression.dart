@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'product_impression_ledger.dart';
 
 /// One flag for every detector, close callback and step in one opening.
 class ModalImpression {
+  final productImpressions = ProductImpressionLedger();
   ModalImpression({
     required this.onVisible,
     this.onUnshownClose,
