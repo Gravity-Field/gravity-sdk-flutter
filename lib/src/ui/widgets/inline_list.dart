@@ -1,8 +1,10 @@
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/inline/inline_content.dart';
 import 'package:gravity_sdk/src/utils/identity_version.dart';
+import 'package:gravity_sdk/src/utils/request_value.dart';
 
 class GravityInlineListWidget extends StatefulWidget {
   final String group;
@@ -38,26 +40,52 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
   int currentPage = 0;
   late final PageController _pageController;
 
+  late Object? _requestValue;
+  int _loadRevision = 0;
+
   @override
   void initState() {
     super.initState();
-    _pageController = PageController();
+    _pageController = PageController(keepPage: false);
+    _requestValue = _snapshotRequest();
     _loadContent();
   }
 
   @override
   void dispose() {
+    _loadRevision++;
     _pageController.dispose();
     super.dispose();
   }
 
+  Object? _snapshotRequest() => snapshotRequestValue({
+    'group': widget.group,
+    'pageContext': widget.pageContext,
+  });
+
+  @override
+  void didUpdateWidget(covariant GravityInlineListWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = _snapshotRequest();
+    if (const DeepCollectionEquality().equals(next, _requestValue)) return;
+    _requestValue = next;
+    items = [];
+    currentPage = 0;
+    isLoading = true;
+    isFailure = false;
+    _loadContent();
+  }
+
   void _loadContent() async {
+    final revision = ++_loadRevision;
     final identityVersion = IdentityVersion.current;
     try {
       final response = await GravitySDK.instance.getContentByGroup(
         group: widget.group,
         pageContext: widget.pageContext,
       );
+
+      if (!mounted || revision != _loadRevision) return;
 
       // The user changed while this was loading: the answer is someone
       // else's content. Ask again for the user the app has now.
@@ -92,10 +120,12 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
 
       if (!mounted) return;
       setState(() {
+        currentPage = 0;
         items = loadedItems;
         isLoading = false;
       });
     } catch (e, stackTrace) {
+      if (!mounted || revision != _loadRevision) return;
       // The request was made for a user who is gone by now; its failure
       // says nothing about the content of the current one.
       if (identityVersion != IdentityVersion.current) {
@@ -153,6 +183,7 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
         SizedBox(
           height: widget.height ?? 200,
           child: PageView.builder(
+            key: ObjectKey(items),
             controller: _pageController,
             itemCount: items.length,
             onPageChanged: (index) {

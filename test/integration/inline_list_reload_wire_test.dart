@@ -181,6 +181,173 @@ void main() {
   }
 
   void cleanup(WidgetTester tester) => addTearDown(() => finish(tester));
+  for (final parameter in ['group', 'pageContext']) {
+    testWidgets(
+      '$parameter change reloads once and resets same-content impressions; equal values do not',
+      (tester) async {
+        cleanup(tester);
+        await mount(tester);
+        await drive(tester, () => shown(tester) != null);
+        final firstCount = impressions();
+        expect(firstCount, greaterThan(0));
+        await mount(tester, context: page.copyWith(attributes: {}));
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+        }
+        expect(requests, hasLength(1));
+        expect(impressions(), firstCount);
+        await mount(
+          tester,
+          group: parameter == 'group' ? 'B' : 'A',
+          context: parameter == 'pageContext'
+              ? page.copyWith(location: '/next')
+              : page,
+        );
+        expect(shown(tester), isNull);
+        await drive(tester, () => shown(tester) != null);
+        expect(requests, hasLength(2));
+        expect(impressions(), greaterThan(firstCount));
+        expect(
+          (requests.last['data'] as List).single['group'],
+          parameter == 'group' ? 'B' : 'A',
+        );
+        if (parameter == 'pageContext') {
+          await drive(
+            tester,
+            () =>
+                events
+                    .whereType<ContentVisibleImpressionEvent>()
+                    .where((e) => e.content.contentId == 'A-0')
+                    .length ==
+                2,
+          );
+        }
+        if (parameter == 'pageContext') {
+          await drive(
+            tester,
+            () => tracking.where((path) => path == '/visible/A-0').length == 2,
+          );
+          expect(
+            tracking.where((path) => path == '/visible/A-0'),
+            hasLength(2),
+            reason: 'same WRIMP URL dispatches again on new load',
+          );
+        }
+        await finish(tester);
+      },
+    );
+  }
+  testWidgets(
+    'late old load cannot replace new group; paging back retains loaded-card ledger',
+    (tester) async {
+      cleanup(tester);
+      final pending = Completer<void>();
+      hold = pending;
+      addTearDown(() {
+        if (!pending.isCompleted) pending.complete();
+      });
+      await mount(tester);
+      await drive(tester, () => requests.length == 1);
+      await mount(tester, group: 'B');
+      await drive(tester, () => shown(tester) == 'B-0');
+      pending.complete();
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      expect(shown(tester), 'B-0');
+      final firstState = tester.state(find.byType(InlineContent).first);
+      final controller = tester
+          .widget<PageView>(find.byType(PageView))
+          .controller!;
+      for (final index in [3, 0, 3, 0]) {
+        controller.jumpToPage(index);
+        await tester.pumpAndSettle();
+      }
+      expect(
+        identical(tester.state(find.byType(InlineContent).first), firstState),
+        isFalse,
+      );
+      await drive(
+        tester,
+        () => tracking.where((p) => p == '/impression/B-3').isNotEmpty,
+      );
+      expect(tracking.where((p) => p == '/impression/B-0'), hasLength(1));
+      expect(tracking.where((p) => p == '/impression/B-3'), hasLength(1));
+      expect(
+        events.whereType<ContentVisibleImpressionEvent>().where(
+          (e) => e.content.contentId == 'B-0',
+        ),
+        hasLength(1),
+      );
+      final ids = events
+          .whereType<ContentImpressionEvent>()
+          .map((e) => e.content.contentId)
+          .toList();
+      expect(ids.where((id) => id == 'B-0'), hasLength(1));
+      expect(ids.where((id) => id == 'B-3'), hasLength(1));
+      expect(ids.any((id) => id.startsWith('A-')), isFalse);
+      await finish(tester);
+    },
+  );
+  testWidgets(
+    'equal nested context ignores key order; in-place mutation reloads',
+    (tester) async {
+      cleanup(tester);
+      final attributes = <String, Object>{
+        'nested': <String, Object>{
+          'a': 1,
+          'b': [2, 3],
+        },
+      };
+      await mount(tester, context: page.copyWith(attributes: attributes));
+      await drive(tester, () => shown(tester) != null);
+      await mount(
+        tester,
+        context: page.copyWith(
+          attributes: {
+            'nested': {
+              'b': [2, 3],
+              'a': 1,
+            },
+          },
+        ),
+      );
+      expect(requests, hasLength(1));
+      attributes['nested'] = {
+        'a': 2,
+        'b': [2, 3],
+      };
+      await mount(tester, context: page.copyWith(attributes: attributes));
+      expect(shown(tester), isNull);
+      await drive(tester, () => requests.length == 2 && shown(tester) != null);
+      expect(requests.last['ctx']['attributes']['nested']['a'], 2);
+      await finish(tester);
+    },
+  );
+  testWidgets(
+    'non-JSON context snapshot never throws during widget lifecycle',
+    (tester) async {
+      cleanup(tester);
+      await mount(
+        tester,
+        context: page.copyWith(attributes: {'date': DateTime.utc(2026)}),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pump();
+      await mount(
+        tester,
+        context: page.copyWith(attributes: {'date': DateTime.utc(2027)}),
+      );
+      expect(tester.takeException(), isNull);
+      await finish(tester);
+    },
+  );
   testWidgets(
     'paging back retains loaded-card ledger',
     (tester) async {
