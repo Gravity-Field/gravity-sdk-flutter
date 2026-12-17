@@ -40,7 +40,7 @@ class SnackBarContent2 extends SnackBarContent {
       onTap: container.onClick != null
           ? () {
               final action = container.onClick!;
-              final closes = action.action == Action.close || action.action == Action.cancel || shouldAutoCloseOnClick(action);
+              final closes = action.action == Action.close || action.action == Action.cancel || shouldSnackbarCloseOnClick(action);
               // A closing container uses the same tracking owner as a close control.
               if (action.action != Action.close || !closes || onDismiss == null) {
                 onClickHandler.handeOnClick(action, context);
@@ -75,7 +75,7 @@ class SnackBarContent2 extends SnackBarContent {
                 elements: [image],
                 formsEnabled: false,
                 onClickCallback: (element, action) {
-                  final closes = action.action == Action.close || action.action == Action.cancel || shouldAutoCloseOnClick(action);
+                  final closes = action.action == Action.close || action.action == Action.cancel || shouldSnackbarCloseOnClick(action);
                   if (action.action != Action.close || !closes || onDismiss == null) {
                     onClickHandler.handeOnClick(action, context);
                   }
@@ -96,7 +96,7 @@ class SnackBarContent2 extends SnackBarContent {
                       formsEnabled: false,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       onClickCallback: (element, action) {
-                        final closes = action.action == Action.close || action.action == Action.cancel || shouldAutoCloseOnClick(action);
+                        final closes = action.action == Action.close || action.action == Action.cancel || shouldSnackbarCloseOnClick(action);
                         if (action.action != Action.close || !closes || onDismiss == null) {
                           onClickHandler.handeOnClick(action, context);
                         }
@@ -112,7 +112,7 @@ class SnackBarContent2 extends SnackBarContent {
                       formsEnabled: false,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       onClickCallback: (element, action) {
-                        final closes = action.action == Action.close || action.action == Action.cancel || shouldAutoCloseOnClick(action);
+                        final closes = action.action == Action.close || action.action == Action.cancel || shouldSnackbarCloseOnClick(action);
                         if (action.action != Action.close || !closes || onDismiss == null) {
                           onClickHandler.handeOnClick(action, context);
                         }
@@ -129,7 +129,7 @@ class SnackBarContent2 extends SnackBarContent {
                       formsEnabled: false,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       onClickCallback: (element, action) {
-                        final closes = action.action == Action.close || action.action == Action.cancel || shouldAutoCloseOnClick(action);
+                        final closes = action.action == Action.close || action.action == Action.cancel || shouldSnackbarCloseOnClick(action);
                         // The overlay owns close tracking for a dismissed snackbar.
                         if (action.action != Action.close || !closes || onDismiss == null) {
                           onClickHandler.handeOnClick(action, context);

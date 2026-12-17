@@ -11,6 +11,7 @@ import '../../models/actions/on_click.dart';
 import '../../models/external/campaign.dart';
 import '../../models/internal/campaign_content.dart';
 import '../../models/internal/element.dart';
+import '../../models/internal/delivery_type.dart';
 import '../../models/internal/products.dart';
 import '../elements/gravity_element.dart';
 
@@ -113,7 +114,7 @@ class GravityElementsColumn extends StatelessWidget {
       formsEnabled: formsEnabled,
       enabled: _isEnabled(element, visibleElements),
       onClickCallback: (onClick) {
-        if (!formsEnabled && onClick.action == Action.submitForm) {
+        if (!formsEnabled && content.deliveryMethod != DeliveryMethod.snackBar && onClick.action == Action.submitForm) {
           return;
         }
         onClickCallback(element, onClick);
@@ -122,7 +123,7 @@ class GravityElementsColumn extends StatelessWidget {
   }
 
   bool _isFormElement(Element element) {
-    return element.isFormInput || (element.type == ElementType.button && element.onClick?.action == Action.submitForm);
+    return element.isFormInput || (element.type == ElementType.button && content.deliveryMethod != DeliveryMethod.snackBar && element.onClick?.action == Action.submitForm);
   }
 
   bool _isEnabled(Element element, List<Element> visibleElements) {
@@ -130,6 +131,7 @@ class GravityElementsColumn extends StatelessWidget {
       return true;
     }
 
+    if (content.deliveryMethod == DeliveryMethod.snackBar) return true;
     final formSession = session;
     if (!formsEnabled || formSession == null) return false;
     // Submitting/finished is deliberately not a disabled state: the submit
@@ -144,6 +146,10 @@ class GravityElementsColumn extends StatelessWidget {
         );
   }
 }
+
+/// Snackbar actions can dismiss without submitting a form; open_step owns navigation.
+bool shouldSnackbarCloseOnClick(OnClick onClick) =>
+    onClick.closeOnClick && onClick.action != Action.openStep;
 
 /// Action-level auto-close gate: submitForm and unknown are dead buttons per
 /// spec §2.3 regardless of closeOnClick; openStep replaces the content itself.

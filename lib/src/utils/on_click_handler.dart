@@ -55,14 +55,14 @@ class OnClickHandler {
           session != null &&
           onClick.action == Action.close &&
           content.variables.onClose?.action == Action.close;
-      // SubmitExecutor owns submit_form tracking: firing it here would report
+      // SubmitExecutor owns submit_form tracking; without a session no form
+      // is submitted. Firing it here would report
       // a "submit" for clicks its validation rejects (option taps reach this
       // handler even when the form is invalid — a disabled button does not).
-      final submitTrackingOwnedByExecutor =
-          onClick.action == Action.submitForm && session != null;
+      final isSubmitAction = onClick.action == Action.submitForm;
       if (event != null &&
           !closeTrackingOwnedBySession &&
-          !submitTrackingOwnedByExecutor) {
+          !isSubmitAction) {
         GravityRepo.instance.triggerEventUrls(event.urls);
       }
 

@@ -1,0 +1,102 @@
+{
+  "cases": [
+    {
+      "id": "submit_form-true",
+      "onClick": {
+        "action": "submit_form",
+        "event": {
+          "type": "custom",
+          "name": "snackbar-submit"
+        },
+        "default": {
+          "do": [
+            {
+              "effect": "none"
+            }
+          ]
+        },
+        "closeOnClick": true
+      },
+      "closes": true
+    },
+    {
+      "id": "submit_form-false",
+      "onClick": {
+        "action": "submit_form",
+        "event": {
+          "type": "custom",
+          "name": "snackbar-submit"
+        },
+        "default": {
+          "do": [
+            {
+              "effect": "none"
+            }
+          ]
+        },
+        "closeOnClick": false
+      },
+      "closes": false
+    },
+    {
+      "id": "future_action-true",
+      "onClick": {
+        "action": "future_action",
+        "closeOnClick": true
+      },
+      "closes": true
+    },
+    {
+      "id": "future_action-false",
+      "onClick": {
+        "action": "future_action",
+        "closeOnClick": false
+      },
+      "closes": false
+    },
+    {
+      "id": "submit_form-default",
+      "onClick": {
+        "action": "submit_form",
+        "event": {
+          "type": "custom",
+          "name": "snackbar-submit"
+        },
+        "default": {
+          "do": [
+            {
+              "effect": "none"
+            }
+          ]
+        }
+      },
+      "closes": true
+    },
+    {
+      "id": "future_action-default",
+      "onClick": {
+        "action": "future_action"
+      },
+      "closes": true
+    },
+    {
+      "id": "open_step-false",
+      "onClick": {
+        "action": "open_step",
+        "step": 2,
+        "closeOnClick": false
+      },
+      "closes": false
+    },
+    {
+      "id": "open_step-true",
+      "onClick": {
+        "action": "open_step",
+        "step": 2,
+        "closeOnClick": true
+      },
+      "closes": false
+    }
+  ],
+  "contract": "Snackbar auto-dismissal policy; open_step navigation (including missing-target close) is tested separately by lifecycle vectors."
+}

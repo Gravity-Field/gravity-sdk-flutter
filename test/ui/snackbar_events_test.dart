@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart' hide Action;
@@ -14,6 +15,7 @@ import 'package:gravity_sdk/src/utils/in_app_presentation_gate.dart';
 import 'package:gravity_sdk/src/utils/identity_version.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/ui/elements/gravity_image.dart';
+import 'package:gravity_sdk/src/models/actions/event.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -27,6 +29,8 @@ Campaign campaign({
   int? closeTextIndex,
   int? closeImageIndex,
   bool onClose = true,
+  Map<String, dynamic>? textClick,
+  Map<String, dynamic>? buttonClick,
 }) => Campaign.fromJson(
   jsonDecode(
         jsonEncode({
@@ -68,7 +72,7 @@ Campaign campaign({
                       {
                         'type': 'text',
                         'text': 'Notification',
-                        if (closeTextIndex == 0) 'onClick': {'action': 'close'},
+                        if (textClick != null || closeTextIndex == 0) 'onClick': textClick ?? {'action': 'close'},
                         'style': {'fontSize': 20},
                       },
                       if (closeTextIndex == 1)
@@ -78,7 +82,7 @@ Campaign campaign({
                           'type': 'button',
                           'text': 'Dismiss',
                           'style': {'fontSize': 20},
-                          'onClick': {'action': 'close', 'closeOnClick': true},
+                          'onClick': buttonClick ?? {'action': 'close', 'closeOnClick': true},
                         },
                     ],
                     if (impressionHook) 'onImpression': {'action': 'impression'},
@@ -117,6 +121,96 @@ void main() {
     GravitySDK.instance.gravityEventCallback = null;
     VisibilityDetectorController.instance.updateInterval = originalInterval;
   });
+
+  for (final template in [TemplateSystemName.snackbar1, TemplateSystemName.snackbar2]) {
+    for (final target in ['container', 'text', if (template == TemplateSystemName.snackbar2) 'button']) {
+      for (final close in [false, true]) {
+        testWidgets('submit without form never tracks $template $target close=$close', (tester) async {
+          final click = {
+            'action': 'submit_form',
+            'event': {'type': 'custom', 'name': 'snackbar'},
+            'default': {'do': [{'effect': 'none'}]},
+            'closeOnClick': close,
+          };
+          final data = campaign(
+            closeButton: true,
+            containerClose: target == 'container',
+            containerClick: target == 'container' ? click : null,
+            textClick: target == 'text' ? click : null,
+            buttonClick: target == 'button' ? click : null,
+          );
+          data.payload.single.contents.single.events!.add(Event(
+            type: Action.submitForm, urls: ['https://tracking.example.test/submit'],
+          ));
+          final sent = <List<String>>[];
+          GravityRepo.triggerEventUrlsObserver = sent.add;
+          addTearDown(() => GravityRepo.triggerEventUrlsObserver = null);
+          late BuildContext host;
+          await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
+            host = context;
+            return const Scaffold();
+          })));
+          SnackBarContent.show(
+            context: host,
+            snackBarContent: SnackBarContent.getSnackBar(
+              template: template, content: data.payload.single.contents.single, campaign: data,
+            ),
+            durationSeconds: 4,
+          );
+          await tester.pump();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          sent.clear();
+          final control = find.text(target == 'button' ? 'Dismiss' : 'Notification');
+          await tester.tap(control);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.tap(control, warnIfMissed: false);
+          expect(events.whereType<ContentCloseEvent>(), hasLength(close ? 1 : 0));
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pumpAndSettle();
+          expect(sent.expand((urls) => urls).where((url) => url.endsWith('/submit')), isEmpty);
+          expect(events.whereType<ContentCloseEvent>(), hasLength(1));
+          expect(sent.where((urls) => urls.isNotEmpty), [['https://tracking.example.test/close']]);
+        });
+      }
+    }
+  }
+
+  final closeActions = (jsonDecode(File('test/fixtures/snackbar_close_actions.json').readAsStringSync()) as Map)['cases'] as List;
+  for (final template in [TemplateSystemName.snackbar1, TemplateSystemName.snackbar2]) {
+    for (final vector in closeActions.where((v) => v['onClick']['action'] != 'open_step')) {
+      for (final target in ['text', if (template == TemplateSystemName.snackbar2) 'button']) {
+      testWidgets('native close action fixture $template ${vector['id']} real $target tap', (tester) async {
+        final click = (vector['onClick'] as Map).cast<String, dynamic>();
+        final data = campaign(closeButton: true, textClick: target == 'text' ? click : null, buttonClick: target == 'button' ? click : null);
+        final sent = <List<String>>[];
+        GravityRepo.triggerEventUrlsObserver = sent.add;
+        addTearDown(() => GravityRepo.triggerEventUrlsObserver = null);
+        late BuildContext host;
+        await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
+          host = context;
+          return const Scaffold();
+        })));
+        SnackBarContent.show(context: host, snackBarContent: SnackBarContent.getSnackBar(
+          template: template, content: data.payload.single.contents.single, campaign: data,
+        ), durationSeconds: 4);
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        sent.clear();
+        await tester.tap(find.text(target == 'text' ? 'Notification' : 'Dismiss'));
+        await tester.pumpAndSettle();
+        expect(find.text('Notification'), vector['closes'] == true ? findsNothing : findsOneWidget);
+        expect(events.whereType<ContentCloseEvent>().length, vector['closes'] == true ? 1 : 0);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        expect(events.whereType<ContentCloseEvent>(), hasLength(1));
+        expect(sent.where((urls) => urls.isNotEmpty), [['https://tracking.example.test/close']]);
+      });
+      }
+    }
+  }
 
   for (final template in [TemplateSystemName.snackbar1, TemplateSystemName.snackbar2]) {
     for (final action in ['cancel', 'follow_url']) {
@@ -227,7 +321,7 @@ void main() {
             GravityRepo.triggerEventUrlsObserver = sent.add;
             addTearDown(() => GravityRepo.triggerEventUrlsObserver = null);
             final click = OnClick(action: action, closeOnClick: closeOnClick, url: 'https://example.test/action');
-            final data = campaign(closeButton: true, closeTextIndex: 1, closeImageIndex: 1, containerClose: true, containerClick: {'action': action.name.replaceAllMapped(RegExp(r'[A-Z]'), (m) => '_${m[0]!.toLowerCase()}'), 'closeOnClick': closeOnClick, 'url': 'https://example.test/action'});
+            final data = campaign(closeButton: true, closeTextIndex: 1, closeImageIndex: 1, containerClose: true, containerClick: {'action': action.name.replaceAllMapped(RegExp(r'[A-Z]'), (m) => '_${m[0]!.toLowerCase()}'), 'closeOnClick': closeOnClick, 'url': 'https://example.test/action', if (action == Action.submitForm) 'event': {'type': 'custom', 'name': 'snackbar'}, if (action == Action.submitForm) 'default': {'do': [{'effect': 'none'}]}});
             final content = data.payload.first.contents.first;
             // Use the actual rendered callbacks, avoiding image transport and
             // form-input filtering, which are covered by separate widget tests.
@@ -254,7 +348,7 @@ void main() {
               column.onClickCallback(column.elements!.first, click);
             }
             await tester.pumpAndSettle();
-            final closes = action == Action.close || action == Action.cancel || (closeOnClick && ![Action.openStep, Action.submitForm, Action.unknown].contains(action));
+            final closes = action == Action.close || action == Action.cancel || (closeOnClick && action != Action.openStep);
             final remains = find.text('Notification').evaluate().isNotEmpty;
             final immediateCloses = events.whereType<ContentCloseEvent>().length;
             await tester.pump(const Duration(seconds: 5));
