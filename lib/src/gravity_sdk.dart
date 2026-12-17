@@ -1603,6 +1603,12 @@ class GravitySDK {
           return;
         }
       }
+      if (content.deliveryMethod == DeliveryMethod.modal ||
+          content.deliveryMethod == DeliveryMethod.bottomSheet ||
+          content.deliveryMethod == DeliveryMethod.fullScreen) {
+        session ??= _createFormSession(pageContext, campaign);
+        session.presentStep(content);
+      }
       switch (content.deliveryMethod) {
         case DeliveryMethod.modal:
           _showModalContent(

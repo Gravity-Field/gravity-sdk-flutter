@@ -95,31 +95,33 @@ class SubmitExecutor {
             (route) => route.when != null && evaluateCondition(route.when!, snapshot),
           ) ??
           defaultRoute;
-      _runEffects(
+      final accepted = _runEffects(
         route.effects,
         content: content,
         campaign: campaign,
         session: session,
         context: context,
       );
+      if (accepted) session.acceptSubmit();
     } finally {
       session.endSubmit();
     }
   }
 
-  void _runEffects(
+  bool _runEffects(
     List<FormEffect> effects, {
     required CampaignContent content,
     required Campaign campaign,
     required FormSession session,
     required BuildContext context,
   }) {
+    var accepted = true;
     for (var index = 0; index < effects.length; index++) {
       if (session.isFinished && index > 0) {
         talker.warning(
           'submit_form: session already finished, remaining effects ignored',
         );
-        return;
+        return accepted;
       }
       final effect = effects[index];
       var terminal = true;
@@ -140,6 +142,7 @@ class SubmitExecutor {
           );
         case FormEffectType.openStep:
           terminal = false;
+          final previousStep = session.presentedStepVersion;
           GravitySDK.instance.openStep(
             context: context,
             onClick: OnClick(action: Action.openStep, step: effect.step),
@@ -148,15 +151,17 @@ class SubmitExecutor {
             session: session,
             formEffect: true,
           );
+          if (session.presentedStepVersion == previousStep) accepted = false;
       }
       if (terminal && index < effects.length - 1) {
         talker.warning(
           'submit_form: terminal effect ${effect.effect.name} is not last, '
           'the remaining effects are ignored',
         );
-        return;
+        return accepted;
       }
     }
+    return accepted;
   }
 
   void _finishAndPop(

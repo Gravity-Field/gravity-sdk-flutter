@@ -153,7 +153,7 @@ bool shouldSnackbarCloseOnClick(OnClick onClick) =>
 
 /// Unknown actions honor closeOnClick outside an active form session.
 /// SubmitForm owns form completion; openStep owns navigation. Callers with a
-/// form session must keep ignoring unknown actions to preserve its draft.
+/// form session must ignore unknown actions while it protects a draft.
 bool shouldAutoCloseOnClick(OnClick onClick) {
   return onClick.closeOnClick &&
       onClick.action != Action.openStep &&

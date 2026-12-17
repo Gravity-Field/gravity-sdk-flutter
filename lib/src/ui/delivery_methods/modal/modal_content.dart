@@ -115,9 +115,9 @@ class _ModalContentState extends State<ModalContent> {
                       CrossAxisAlignment.center,
                   onClickCallback: (element, action) {
                     if (action.action == Action.unknown) {
-                      // A session spans every campaign step, including steps
-                      // without inputs. Keep its draft and ignore stale taps.
-                      if (widget.session?.hasFormElements == true ||
+                      // The session owns draft protection across campaign steps.
+                      // Ignore taps while protected or while this route is closing.
+                      if (widget.session?.protectsUnknownAction == true ||
                           _closingUnknownAction ||
                           ModalRoute.isCurrentOf(context) == false) {
                         return;

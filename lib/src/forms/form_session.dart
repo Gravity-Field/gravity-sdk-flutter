@@ -24,6 +24,26 @@ class FormSession extends ChangeNotifier {
   var _isFinished = false;
   var _isSubmitting = false;
   var _pendingStepTransitions = 0;
+  var _acceptedSubmit = false;
+  var _currentStepHasFormElements = false;
+  var _presentedStepVersion = 0;
+
+  bool get protectsUnknownAction =>
+      hasFormElements && (!_acceptedSubmit || _currentStepHasFormElements);
+
+  int get presentedStepVersion => _presentedStepVersion;
+
+  void presentStep(CampaignContent content) {
+    _presentedStepVersion++;
+    _currentStepHasFormElements = contentHasFormElements(content);
+    if (_currentStepHasFormElements) _acceptedSubmit = false;
+  }
+
+  void acceptSubmit() {
+    // Keep acceptance even when the submit leaves the form on screen.
+    // The current form step stays protected independently of acceptance.
+    _acceptedSubmit = true;
+  }
 
   bool get isFinished => _isFinished;
 
@@ -32,6 +52,7 @@ class FormSession extends ChangeNotifier {
   Object? valueOf(String attributeName) => _state[attributeName];
 
   void setValue(String attributeName, Object? value) {
+    if (_state[attributeName] != value) _acceptedSubmit = false;
     _state[attributeName] = value;
     notifyListeners();
   }
@@ -97,10 +118,15 @@ class FormSession extends ChangeNotifier {
 bool campaignHasFormElements(Campaign campaign) {
   return campaign.payload.any(
     (variation) => variation.contents.any(
-      (content) => (content.variables.elements ?? const <Element>[]).any(
-        (element) =>
-            element.isFormInput || (element.type == ElementType.button && element.onClick?.action == Action.submitForm),
-      ),
+      contentHasFormElements,
     ),
   );
 }
+
+bool contentHasFormElements(CampaignContent content) =>
+    (content.variables.elements ?? const <Element>[]).any(
+      (element) =>
+          element.isFormInput ||
+          (element.type == ElementType.button &&
+              element.onClick?.action == Action.submitForm),
+    );
