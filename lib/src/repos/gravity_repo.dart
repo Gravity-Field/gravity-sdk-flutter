@@ -117,7 +117,7 @@ class GravityRepo {
         await _sendDeferredEvent(entry, epoch, apiKey, checkNamespace);
       case OutboxKind.engagement:
         if (entry.isModalImpression) {
-          final body = entry.body!;
+          final body = outbox.snapshot.where((e) => e.id == entry.id).firstOrNull?.body ?? entry.body!;
           final urls = body['urls'];
           if (urls is! List ||
               urls.isEmpty ||
@@ -128,7 +128,11 @@ class GravityRepo {
           }
           // A clearQueue() meanwhile does not stop it: WRIMP is not part of
           // what it drops, and the acknowledgement below must still happen.
-          for (final url in urls.cast<String>()) {
+          final nextUrlIndex = body['nextUrlIndex'] ?? 0;
+          if (nextUrlIndex is! int || nextUrlIndex < 0 || nextUrlIndex > urls.length) {
+            throw const FormatException('Invalid modal impression progress');
+          }
+          for (var index = nextUrlIndex; index < urls.length; index++) {
             // Never keep or restore a credential from disk. Recheck before
             // each URL because initialize() can change the key during a send.
             final apiKey = GravitySDK.instance.apiKey;
@@ -138,7 +142,8 @@ class GravityRepo {
             }
             // Shown under another key: it stays queued for that key.
             if (fingerprint != _fingerprint(apiKey)) { throw const OutboxNamespaceChanged(); }
-            await _api.triggerEventUrl(url, deferred: true, apiKey: apiKey);
+            await _api.triggerEventUrl(urls[index] as String, deferred: true, apiKey: apiKey);
+            await outbox.recordModalUrlProgress(entry.id, index + 1);
           }
           InAppPresentationGate.instance.acknowledged(
             body['scope'] as String,

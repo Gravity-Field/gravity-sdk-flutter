@@ -300,6 +300,23 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   List<OutboxEntry> get snapshot => _store.snapshot();
 
+  /// Checkpoint only confirmed modal URL deliveries. Older records have no
+  /// cursor and start at their first URL; uncertain sends never advance it.
+  Future<void> recordModalUrlProgress(String id, int nextUrlIndex) async {
+    final current = _storedEntry(id);
+    if (current == null || !current.isModalImpression) return;
+    try {
+      await _store.replace(current.copyWith(body: {
+        ...?current.body,
+        'nextUrlIndex': nextUrlIndex,
+      }));
+    } catch (error, stackTrace) {
+      // The accepted URL is already reflected in memory. sync() can retry
+      // its write; storage failure must not reject or stop this delivery.
+      _reportStoreError(StorageOperation.write, error, stackTrace, phase: 'modalProgress');
+    }
+  }
+
   /// Presentation remains available when storage cannot be read. In-memory
   /// reservations still protect concurrent requests until storage recovers.
   Future<bool> load() async {
