@@ -1445,6 +1445,17 @@ class GravitySDK {
       talker.warning(
         'open_step: step ${onClick.step} not found in campaign contents',
       );
+      // A submit effect retains its editable form when no destination exists.
+      if (!formEffect && onClick.closeOnClick) {
+        switch (currentContent.deliveryMethod) {
+          case DeliveryMethod.snackBar:
+            SnackBarContent.dismiss(context, null);
+          case DeliveryMethod.tooltip:
+            InAppDismissal.instance.dismiss(currentContent.contentId);
+          default:
+            _dismissCurrentInApp(context, currentContent);
+        }
+      }
       return;
     }
 

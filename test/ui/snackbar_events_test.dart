@@ -348,7 +348,7 @@ void main() {
               column.onClickCallback(column.elements!.first, click);
             }
             await tester.pumpAndSettle();
-            final closes = action == Action.close || action == Action.cancel || (closeOnClick && action != Action.openStep);
+            final closes = action == Action.close || action == Action.cancel || closeOnClick;
             final remains = find.text('Notification').evaluate().isNotEmpty;
             final immediateCloses = events.whereType<ContentCloseEvent>().length;
             await tester.pump(const Duration(seconds: 5));

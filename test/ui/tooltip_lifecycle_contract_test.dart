@@ -142,6 +142,90 @@ void main() {
     }
   }
 
+  for (final action in ['copy', 'open_step']) {
+    testWidgets('waiting tooltip survives normal close by $action with one close event', (tester) async {
+      final raw = campaignJson['payload'][0]['contents'][0] as Map;
+      raw['variables']['onClose'] = {'action': 'close'};
+      raw['variables']['elements'] = [{
+        'type': 'text', 'text': 'Tap current tooltip', 'style': <String, dynamic>{},
+        'onClick': {'action': action, 'step': 99, 'copyData': 'value', 'closeOnClick': true},
+      }];
+      raw['events'] = [{'type': 'close', 'urls': []}];
+      campaign = Campaign.fromJson(campaignJson);
+      content = campaign.payload.first.contents.first;
+      final other = Campaign.fromJson({'payload': [{
+        ...(campaignJson['payload'][0] as Map).cast<String, dynamic>(),
+        'campaignId': 'waiting',
+        'contents': [{
+          ...raw.cast<String, dynamic>(),
+          'contentId': 'waiting',
+          'variables': {
+            ...(raw['variables'] as Map).cast<String, dynamic>(),
+            'elements': [{'type': 'text', 'text': 'Waiting tooltip', 'style': <String, dynamic>{}}],
+          },
+        }],
+      }]});
+      var showOtherAnchor = false;
+      late StateSetter set;
+      await tester.pumpWidget(MaterialApp(home: StatefulBuilder(builder: (context, updateHost) {
+        set = updateHost;
+        host = context;
+        return Scaffold(body: Stack(children: [
+          Positioned(left: 200, top: 200, child: GravityAnchor(
+            selector: 'tip', builder: (_, _) => const SizedBox(width: 40, height: 40),
+          )),
+          if (showOtherAnchor) Positioned(left: 200, top: 400, child: GravityAnchor(
+            selector: 'waiting', builder: (_, _) => const SizedBox(width: 40, height: 40),
+          )),
+        ]));
+      })));
+      TooltipOverlay.show(
+        context: host, content: content, campaign: campaign,
+        config: TooltipConfig(position: TooltipPosition.top), selector: 'tip',
+      );
+      await settle(tester);
+      TooltipOverlay.show(
+        context: host, content: other.payload.first.contents.first, campaign: other,
+        config: TooltipConfig(position: TooltipPosition.top), selector: 'waiting',
+      );
+      await settle(tester);
+      await tester.tap(find.text('Tap current tooltip'));
+      await settle(tester);
+      expect(find.text('Tap current tooltip'), findsNothing);
+      expect(events.whereType<ContentCloseEvent>().map((e) => e.content.contentId), ['tip']);
+      set(() => showOtherAnchor = true);
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 200));
+      await settle(tester);
+      expect(find.text('Waiting tooltip'), findsOneWidget);
+      expect(events.whereType<ContentCloseEvent>().map((e) => e.content.contentId), ['tip']);
+    });
+  }
+
+  for (final closeOnClick in [false, true]) {
+    testWidgets('missing open_step tooltip closes=$closeOnClick', (tester) async {
+      final raw = campaignJson['payload'][0]['contents'][0] as Map;
+      raw['variables']['onClose'] = {'action': 'close'};
+      raw['variables']['elements'] = [{
+        'type': 'text', 'text': 'Missing step', 'style': <String, dynamic>{},
+        'onClick': {'action': 'open_step', 'step': 99, 'closeOnClick': closeOnClick},
+      }];
+      raw['events'] = [{'type': 'close', 'urls': []}];
+      campaign = Campaign.fromJson(campaignJson);
+      content = campaign.payload.first.contents.first;
+      await mount(tester);
+      TooltipOverlay.show(
+        context: host, content: content, campaign: campaign,
+        config: TooltipConfig(position: TooltipPosition.top), selector: 'tip',
+      );
+      await settle(tester);
+      await tester.tap(find.text('Missing step'));
+      await settle(tester);
+      expect(find.text('Missing step'), closeOnClick ? findsNothing : findsOneWidget);
+      expect(events.whereType<ContentCloseEvent>(), hasLength(closeOnClick ? 1 : 0));
+    });
+  }
+
   testWidgets('scrolling the real overlay retains side and measured body', (
     tester,
   ) async {
