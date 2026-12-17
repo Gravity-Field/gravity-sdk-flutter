@@ -95,7 +95,7 @@ void main() {
         final id = (body['data'] as List).single['campaignId'] as String;
         chosen.add(id);
         if (id == 'high') onHigh?.call();
-        final empty = (id == 'high' && highMode != 'elements') || allEmpty;
+        final empty = (id == 'high' && !['elements', 'inline', 'tooltip'].contains(highMode)) || allEmpty;
         request.response.write(
           jsonEncode({
             'user': {'uid': 'uid-$serial', 'ses': 'ses-$serial'},
@@ -110,8 +110,8 @@ void main() {
                     'contents': [
                       {
                         'contentId': id,
-                        'deliveryMethod': id == 'high' && highMode == 'json'
-                            ? 'json'
+                        'deliveryMethod': id == 'high' && ['json', 'inline', 'tooltip'].contains(highMode)
+                            ? highMode
                             : 'modal',
                         'contentType': 'native',
                         'variables': {
@@ -201,6 +201,39 @@ void main() {
           pageContext: page,
         )
       : sdk.trackView(context: context, pageContext: page);
+
+  for (final event in [false, true]) {
+    for (final method in ['inline', 'tooltip']) {
+      testWidgets('automatic event=$event skips $method without delay or load', (tester) async {
+        highMode = method;
+        final loaded = <String>[];
+        sdk.gravityEventCallback = (event) {
+          if (event is ContentLoadEvent) loaded.add(event.content.contentId);
+        };
+        addTearDown(() => sdk.gravityEventCallback = null);
+        final context = await host(tester);
+        final watch = Stopwatch()..start();
+        await tester.runAsync(() => show(context, event));
+        expect(watch.elapsedMilliseconds, lessThan(800));
+        expect(chosen, ['high', 'low']);
+        expect(loaded, ['low']);
+        expect(impressions, isNot(contains('/impression/high')));
+        await tester.pumpAndSettle();
+        expect(find.text('Low content'), findsOneWidget);
+        Navigator.of(context).pop();
+        await tester.pumpAndSettle();
+      });
+      test('NoShow event=$event retains $method root', () async {
+        highMode = method;
+        final response = event
+            ? await sdk.triggerEventNoShow(events: [CustomEvent(type: 'custom', name: 'test')], pageContext: page)
+            : await sdk.trackViewNoShow(pageContext: page);
+        expect(response!.data.data.single.payload.single.contents.single.deliveryMethod.name, method);
+        expect(chosen, ['high']);
+        expect(impressions, isEmpty);
+      });
+    }
+  }
 
   testWidgets('same-screen triggerEvent preserves trackView fallback', (
     tester,

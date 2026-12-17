@@ -1005,10 +1005,10 @@ class GravitySDK {
 
     // Automatic selection skips the entire candidate when its selected
     // variation has no root. Manual and headless loads keep their own policy.
-    if (requireRootForLoad && resolveRootContent(
-      content.data.firstOrNull?.payload.firstOrNull?.contents ?? const [],
-    ) == null) {
-      return content;
+    if (requireRootForLoad) {
+      final campaign = content.data.firstOrNull;
+      final root = resolveRootContent(campaign?.payload.firstOrNull?.contents ?? const []);
+      if (root == null || _requiresPlacement(root, campaign!)) return content;
     }
 
     for (final campaign in content.data) {
@@ -1278,6 +1278,10 @@ class GravitySDK {
     }
   }
 
+  bool _requiresPlacement(CampaignContent content, Campaign campaign) =>
+      content.deliveryMethod == DeliveryMethod.inline ||
+      (content.deliveryMethod == DeliveryMethod.tooltip && campaign.selector == null);
+
   /// Sorts [campaigns] by priority (descending) and iterates through them,
   /// calling [fetchContent] for each until one returns a campaign with
   /// non-empty content. Returns the fetch result paired with the matching
@@ -1316,6 +1320,10 @@ class GravitySDK {
           campaign.payload.firstOrNull?.contents ?? const [],
         );
         if (content == null) {
+          if (!canSkipEmpty()) return null;
+          continue;
+        }
+        if (requireRenderableElements && _requiresPlacement(content, campaign)) {
           if (!canSkipEmpty()) return null;
           continue;
         }
