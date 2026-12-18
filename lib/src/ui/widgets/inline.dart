@@ -96,7 +96,11 @@ class _GravityInlineWidgetState extends State<GravityInlineWidget> {
         return;
       }
 
-      final campaign = response.data.first;
+      final campaign = response.data.firstOrNull;
+      if (campaign == null) {
+        _setFailureState();
+        return;
+      }
 
       final allContents = campaign.payload.expand((payload) => payload.contents).toList();
 

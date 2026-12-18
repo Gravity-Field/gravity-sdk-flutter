@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/api/api.dart';
+import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/inline/inline_content.dart';
@@ -23,6 +24,8 @@ void main() {
   var failFirst = false;
   Completer<void>? held;
   var loaded = 0;
+  String? emptyFirst;
+  final reports = <Map<String, dynamic>>[];
 
   List<RtRule> rules(String value) => [
     RtRule(
@@ -78,6 +81,8 @@ void main() {
     );
     DeviceUtils.instance.debugDevice = const Device(userAgent: 'inline', id: 'inline');
     Api.retryDelays = const [];
+    ErrorReporter.disableNetworkForTests = true;
+    ErrorReporter.observer = (_, payload) => reports.add(payload);
     VisibilityDetectorController.instance.updateInterval = Duration.zero;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
@@ -94,7 +99,31 @@ void main() {
       }
       request.response.headers.contentType = ContentType.json;
       request.response.persistentConnection = false;
-      if (first && failFirst) {
+      if (first && emptyFirst != null) {
+        request.response.write(
+          jsonEncode({
+            'user': {'uid': 'server', 'ses': 'session'},
+            'data': emptyFirst == 'data'
+                ? []
+                : [
+                    {
+                      'selector': 'slot',
+                      'payload': emptyFirst == 'payload'
+                          ? []
+                          : [
+                              {
+                                'campaignId': 'inline-campaign',
+                                'experienceId': 'e',
+                                'variationId': 'v',
+                                'decisionId': 'd',
+                                'contents': [],
+                              },
+                            ],
+                    },
+                  ],
+          }),
+        );
+      } else if (first && failFirst) {
         request.response.statusCode = 500;
         request.response.write('{}');
       } else {
@@ -158,11 +187,18 @@ void main() {
     failFirst = false;
     held = null;
     loaded = 0;
+    emptyFirst = null;
+    reports.clear();
+    ErrorReporter.instance.resetLaunchFingerprintsForTests();
+    ErrorReporter.instance.resetRateLimitForTests();
   });
   tearDown(() {
     if (held?.isCompleted == false) held!.complete();
   });
-  tearDownAll(() => server.close(force: true));
+  tearDownAll(() async {
+    ErrorReporter.observer = null;
+    await server.close(force: true);
+  });
 
   void cleanup(WidgetTester tester) {
     addTearDown(() async {
@@ -175,6 +211,75 @@ void main() {
       await tester.pump(const Duration(seconds: 30));
     });
   }
+
+  for (final empty in ['data', 'payload', 'contents']) {
+    testWidgets(
+      'empty $empty hides without reporting and reloads only for changed rules',
+      (tester) async {
+        cleanup(tester);
+        emptyFirst = empty;
+        await mount(tester, rules('A'));
+        await drive(
+          tester,
+          () => bodies.isNotEmpty && find.byType(CircularProgressIndicator).evaluate().isEmpty,
+        );
+        expect(shown(tester), isNull);
+        expect(tester.getSize(find.byType(GravityInlineWidget)), Size.zero);
+        expect(loaded, 0);
+        expect(events, isEmpty);
+        expect(reports, isEmpty);
+        expect(tester.takeException(), isNull);
+        await mount(tester, rules('A'));
+        await tester.pump(const Duration(seconds: 1));
+        expect(bodies, hasLength(1));
+        await mount(tester, rules('B'));
+        await drive(tester, () => shown(tester) == 'inline-B');
+        expect(bodies, hasLength(2));
+        expect(loaded, 1);
+        expect(events.whereType<ContentImpressionEvent>(), hasLength(1));
+        expect(reports, isEmpty);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets(
+    'real load failure is reported and remains hidden until changed rules reload',
+    (tester) async {
+      cleanup(tester);
+      await tester.runAsync(
+        () => SessionManager.instance.restoreUserId('inline-report-user'),
+      );
+      final apiKey = GravitySDK.instance.apiKey;
+      addTearDown(() => GravitySDK.instance.apiKey = apiKey);
+      GravitySDK.instance.apiKey = '';
+      await mount(tester, rules('A'));
+      await drive(
+        tester,
+        () => reports.isNotEmpty && find.byType(CircularProgressIndicator).evaluate().isEmpty,
+      );
+      expect(shown(tester), isNull);
+      expect(tester.getSize(find.byType(GravityInlineWidget)), Size.zero);
+      expect(loaded, 0);
+      expect(events, isEmpty);
+      expect(reports, isNotEmpty);
+      expect(reports.any((report) => report['level'] == 'error'), isTrue);
+      expect(
+        reports.single['tags']['section'],
+        'GravityInlineWidget._loadContent',
+      );
+      expect(tester.takeException(), isNull);
+      GravitySDK.instance.apiKey = apiKey;
+      await mount(tester, rules('A'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(bodies, isEmpty);
+      await mount(tester, rules('B'));
+      await drive(tester, () => shown(tester) == 'inline-B');
+      expect(bodies, hasLength(1));
+      expect(loaded, 1);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('changed rules clear old content and choose once with a new impression', (tester) async {
     cleanup(tester);
