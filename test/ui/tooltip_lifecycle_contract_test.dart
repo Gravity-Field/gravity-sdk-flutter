@@ -143,6 +143,72 @@ void main() {
     }
   }
 
+  testWidgets('unbuilt tooltip releases presentation when anchor is removed', (tester) async {
+    await mount(tester);
+    TooltipOverlay.show(
+      context: host, content: content, campaign: campaign,
+      config: TooltipConfig(position: TooltipPosition.top), selector: 'tip',
+    );
+    expect(ModalImpression.hasLivePresentation, isTrue);
+    update(() => showAnchor = false);
+    await settle(tester);
+    final stuck = ModalImpression.hasLivePresentation;
+    TooltipOverlay.dismiss();
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 11));
+    expect(stuck, isFalse);
+  });
+
+  testWidgets('unregistered queued tooltip expires while another selector is open', (tester) async {
+    await mount(tester);
+    final owner = AnchorRegistry.instance.register('other', anchor, LayerLink());
+    TooltipOverlay.show(
+      context: host, content: content, campaign: campaign,
+      config: TooltipConfig(position: TooltipPosition.top), selector: 'tip',
+    );
+    await settle(tester);
+    TooltipOverlay.show(
+      context: host, content: content, campaign: campaign,
+      config: TooltipConfig(position: TooltipPosition.top), selector: 'other',
+    );
+    expect(TooltipOverlay.debugDecisionState['queue'], ['tip']);
+    AnchorRegistry.instance.unregister('other', owner: owner);
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 11));
+    final queued = TooltipOverlay.debugDecisionState['queue'];
+    TooltipOverlay.dismiss();
+    await settle(tester);
+    expect(queued, isEmpty);
+    expect(ModalImpression.hasLivePresentation, isFalse);
+  });
+
+  testWidgets('anchor disposal delivers another waiting selector after tree unlocks', (tester) async {
+    AnchorData? other;
+    await tester.pumpWidget(MaterialApp(home: StatefulBuilder(builder: (context, set) {
+      host = context;
+      update = set;
+      if (!showAnchor) other?.active = true;
+      return Scaffold(body: Stack(children: [
+        if (showAnchor) Positioned(left: 100, top: 200, child: GravityAnchor(
+          selector: 'tip', builder: (_, _) => const SizedBox(width: 40, height: 40),
+        )),
+        Positioned(left: 200, top: 300, child: GravityAnchor(
+          selector: 'other', builder: (_, _) => const SizedBox(width: 40, height: 40),
+        )),
+      ]));
+    })));
+    other = AnchorRegistry.instance.getAnchorData('other')!;
+    other.active = false;
+    TooltipOverlay.show(context: host, content: content, campaign: campaign,
+      config: TooltipConfig(position: TooltipPosition.top), selector: 'other');
+    update(() => showAnchor = false);
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(TooltipOverlay.isShowing, isTrue);
+    TooltipOverlay.dismiss();
+    await settle(tester);
+  });
+
   for (final action in ['copy', 'open_step', 'future']) {
     testWidgets('waiting tooltip survives normal close by $action with one close event', (tester) async {
       final raw = campaignJson['payload'][0]['contents'][0] as Map;

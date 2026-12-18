@@ -224,6 +224,20 @@ class _TooltipOpening extends PopEntry<Object?> {
       registration,
       identity,
     );
+    AnchorRegistry.instance.addVisibilityListener(_anchorChanged);
+  }
+
+  void _anchorChanged() {
+    // Unregistration can happen during the host's build/disposal. Retire the
+    // slot after that frame's synchronous widget work, even if it never built.
+    scheduleMicrotask(() {
+      if (closing || current) return;
+      if (attached) {
+        close(silent: true);
+      } else {
+        _returnToPending();
+      }
+    });
   }
   final _PendingBudget budget;
   final VoidCallback redeliver;
@@ -550,6 +564,7 @@ class _TooltipOpening extends PopEntry<Object?> {
       registration?.userClosedIdentity = identity;
     }
     AnchorRegistry.instance.releasePresentation(selector, this);
+    AnchorRegistry.instance.removeVisibilityListener(_anchorChanged);
     TooltipOverlay._queue.remove(this);
     TooltipOverlay._syncQueueListener();
     if (!_physicalDone && _surfaceBuilt) TooltipOverlay._retiring.add(this);

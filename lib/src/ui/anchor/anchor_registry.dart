@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/rendering.dart' show RenderOffstage;
@@ -204,6 +205,7 @@ class AnchorRegistry {
       if (_anchors[selector]?.isEmpty == true) _anchors.remove(selector);
     }
     if (!_anchors.containsKey(selector)) _requests.remove(selector);
+    scheduleMicrotask(notifyVisibilityChanged);
   }
 
   AnchorData? requestOwner(String selector, BuildContext context) {
