@@ -541,6 +541,8 @@ class GravitySDK {
         context,
         root,
         campaign,
+        selector: campaign.selector,
+        anchorOwner: campaign.selector == null ? null : AnchorRegistry.instance.requestOwner(campaign.selector!, context),
         pageContext: pageContext,
         impression: impression,
       );
@@ -714,6 +716,7 @@ class GravitySDK {
         anchorOwner: anchorOwner,
         pageContext: effectivePageContext,
         impression: impression,
+        isAnchorRequest: true,
       );
     } catch (e, stackTrace) {
       // The request was made for a user who is gone by now; its failure says
@@ -861,6 +864,8 @@ class GravitySDK {
         context,
         root,
         campaign,
+        selector: campaign.selector,
+        anchorOwner: campaign.selector == null ? null : AnchorRegistry.instance.requestOwner(campaign.selector!, context),
         pageContext: pageContext,
         impression: impression,
       );
@@ -1577,6 +1582,7 @@ class GravitySDK {
     PageContext? pageContext,
     FormSession? session,
     ModalImpression? impression,
+    bool isAnchorRequest = false,
   }) {
     try {
       impression?.endStepTransition();
@@ -1663,6 +1669,7 @@ class GravitySDK {
               impression,
               pageContext,
               anchorOwner,
+              isAnchorRequest,
             );
           } else {
             impression?.closed();
@@ -1710,6 +1717,7 @@ class GravitySDK {
     ModalImpression? impression,
     PageContext? pageContext,
     AnchorData? anchorOwner,
+    bool isAnchorRequest,
   ) {
     final config = content.variables.tooltipConfig ?? TooltipConfig();
 
@@ -1723,13 +1731,13 @@ class GravitySDK {
         requestOwner: anchorOwner,
         impression: impression,
         pageContext: pageContext,
-        onPresentationLocked: () {
+        onPresentationLocked: isAnchorRequest ? () {
           fetchAnchorContent(
             context: context,
             selector: selector,
             pageContext: pageContext,
           );
-        },
+        } : null,
       );
     }
   }

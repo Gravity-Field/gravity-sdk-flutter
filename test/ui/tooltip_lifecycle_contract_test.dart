@@ -209,6 +209,39 @@ void main() {
     await settle(tester);
   });
 
+  for (final busyCheck in [false, true]) {
+    testWidgets('invalid waiting tooltip cannot replace or block fresh owner (busyCheck=$busyCheck)', (tester) async {
+      await mount(tester);
+      final gate = InAppPresentationGate.instance;
+      final old = gate.reserve('stale-scope', 'stale-campaign', gate.beginRequest('stale-one', IdentityVersion.current, newScreen: true))!;
+      final owner = AnchorRegistry.instance.getAnchorData('tip')!;
+      owner.active = false;
+      TooltipOverlay.show(context: host, content: content, campaign: campaign, config: TooltipConfig(), selector: 'tip',
+        impression: ContentEventsService.instance.createModalImpression(content: content, campaign: campaign, reservation: old, isValid: () => gate.owns(old)));
+      final candidate = busyCheck ? AnchorRegistry.instance.register('tip', anchor, LayerLink()) : owner;
+      gate.beginRequest('stale-two', IdentityVersion.current, newScreen: true);
+      owner.active = true;
+      bool result;
+      var closes = 0;
+      if (busyCheck) {
+        result = AnchorRegistry.instance.claimAutomaticRequest('tip', candidate, IdentityVersion.current);
+        AnchorRegistry.instance.abandonRequest('tip', candidate, IdentityVersion.current);
+      } else {
+        TooltipOverlay.show(context: host, content: content, campaign: campaign, config: TooltipConfig(), selector: 'tip');
+        await settle(tester);
+        expect(TooltipOverlay.isShowing, isTrue);
+        AnchorRegistry.instance.notifyVisibilityChanged();
+        await settle(tester);
+        result = TooltipOverlay.isShowing;
+        closes = events.whereType<ContentCloseEvent>().length;
+      }
+      TooltipOverlay.dismiss();
+      await settle(tester);
+      expect(result, isTrue);
+      expect(closes, 0);
+    });
+  }
+
   for (final action in ['copy', 'open_step', 'future']) {
     testWidgets('waiting tooltip survives normal close by $action with one close event', (tester) async {
       final raw = campaignJson['payload'][0]['contents'][0] as Map;

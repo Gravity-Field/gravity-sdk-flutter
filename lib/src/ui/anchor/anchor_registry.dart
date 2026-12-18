@@ -36,8 +36,9 @@ class AnchorRegistry {
   final Map<String, List<AnchorData>> _anchors = {};
   final _silent = <String>{};
   final _requests = <String, Map<(AnchorData, int), int>>{};
-  final _presentations = <String, Map<Object, (AnchorData, int)>>{};
-  final _waitingResponses = <String, Map<Object, int>>{};
+  final _presentations =
+      <String, Map<Object, (AnchorData, int, bool Function()?)>>{};
+  final _waitingResponses = <String, Map<Object, (int, bool Function()?)>>{};
   final _visibilityListeners = <VoidCallback>{};
   Expando<_ScaffoldBars> _barCache = Expando();
   final _scheduledBarLookups = <ScaffoldState>{};
@@ -51,15 +52,23 @@ class AnchorRegistry {
     }
   }
 
-  void retainWaitingResponse(String selector, Object token, int identity) {
-    (_waitingResponses[selector] ??= {})[token] = identity;
+  void retainWaitingResponse(
+    String selector,
+    Object token,
+    int identity, {
+    bool Function()? isValid,
+  }) {
+    (_waitingResponses[selector] ??= {})[token] = (identity, isValid);
   }
 
   void releaseWaitingResponse(String selector, Object token) {
+    final claim = _waitingResponses[selector]?[token];
+    final invalid = claim?.$1 == IdentityVersion.current && claim?.$2?.call() == false;
     _waitingResponses[selector]?.remove(token);
     if (_waitingResponses[selector]?.isEmpty == true) {
       _waitingResponses.remove(selector);
     }
+    if (invalid) _rearmIdleCandidates(selector, IdentityVersion.current);
   }
 
   final _deferred = <String, Map<AnchorData, VoidCallback>>{};
@@ -98,6 +107,18 @@ class AnchorRegistry {
     int identity, {
     bool retrySilent = false,
   }) {
+    var invalidated = false;
+    _waitingResponses[selector]?.removeWhere((_, claim) {
+      final invalid = claim.$1 == identity && claim.$2?.call() == false;
+      invalidated = invalidated || invalid;
+      return invalid;
+    });
+    _presentations[selector]?.removeWhere((_, claim) {
+      final invalid = claim.$2 == identity && claim.$3?.call() == false;
+      invalidated = invalidated || invalid;
+      return invalid;
+    });
+    if (invalidated) _rearmIdleCandidates(selector, identity);
     if (owner.userClosedIdentity == identity) return false;
     if (retrySilent) owner.candidateOnlyIdentity = null;
     if (owner.candidateOnlyIdentity == identity) return false;
@@ -117,12 +138,28 @@ class AnchorRegistry {
         true;
     final busyPresentation =
         _presentations[selector]?.values.any(
-          (key) => key.$2 == identity && contains(selector, key.$1),
+          (key) =>
+              key.$2 == identity &&
+              key.$3?.call() != false &&
+              contains(selector, key.$1),
         ) ==
         true;
     return busyRequest ||
         busyPresentation ||
-        _waitingResponses[selector]?.containsValue(identity) == true;
+        _waitingResponses[selector]?.values.any(
+              (waiting) =>
+                  waiting.$1 == identity && waiting.$2?.call() != false,
+            ) ==
+            true;
+  }
+
+  void _rearmIdleCandidates(String selector, int identity) {
+    if (_isBusy(selector, identity)) return;
+    for (final owner in _anchors[selector] ?? <AnchorData>[]) {
+      if (owner.candidateOnlyIdentity == identity) {
+        owner.candidateOnlyIdentity = null;
+      }
+    }
   }
 
   void noteRequest(String selector, AnchorData owner, int identity) {
@@ -147,17 +184,22 @@ class AnchorRegistry {
     String selector,
     Object token,
     AnchorData? owner,
-    int identity,
-  ) {
+    int identity, {
+    bool Function()? isValid,
+  }) {
     if (owner != null) {
-      (_presentations[selector] ??= {})[token] = (owner, identity);
+      (_presentations[selector] ??= {})[token] = (owner, identity, isValid);
     }
   }
 
   void releasePresentation(String selector, Object token) {
+    final claim = _presentations[selector]?[token];
     _presentations[selector]?.remove(token);
     if (_presentations[selector]?.isEmpty == true) {
       _presentations.remove(selector);
+    }
+    if (claim?.$2 == IdentityVersion.current && claim?.$3?.call() == false) {
+      _rearmIdleCandidates(selector, IdentityVersion.current);
     }
   }
 

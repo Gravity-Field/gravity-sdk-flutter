@@ -9,6 +9,8 @@ import 'package:gravity_sdk/src/data/outbox/outbox_dispatcher.dart';
 import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
+import 'package:gravity_sdk/src/ui/anchor/anchor_registry.dart';
+import 'package:gravity_sdk/src/ui/delivery_methods/tooltip/tooltip_overlay.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:gravity_sdk/src/utils/identity_version.dart';
 import 'package:gravity_sdk/src/utils/in_app_presentation_gate.dart';
@@ -35,6 +37,11 @@ void main() {
   var highMode = 'empty';
   var prependOtherVariation = false;
   var splitData = false;
+  var autoTooltipSelector = false;
+  var highId = 'high';
+  var anchorHeight = 40.0;
+  late VoidCallback ready;
+  final selectorRequests = <String>[];
   Future<void>? newer;
   void Function()? onHigh;
 
@@ -58,6 +65,7 @@ void main() {
     OutboxDispatcher.lifecycleObserverEnabled = false;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
+      request.response.persistentConnection = false;
       if (request.method == 'GET') {
         if (request.uri.path == '/background.png') {
           request.response.headers.contentType = ContentType('image', 'png');
@@ -86,7 +94,7 @@ void main() {
                 : [
                     {'campaignId': 'low', 'priority': 1, 'delayTime': lowDelay},
                     {
-                      'campaignId': 'high',
+                      'campaignId': highId,
                       'priority': 2,
                       'delayTime': highDelay,
                     },
@@ -94,7 +102,9 @@ void main() {
           }),
         );
       } else {
-        final id = (body['data'] as List).single['campaignId'] as String;
+        final selector = (body['data'] as List).single['selector'] as String?;
+        if (selector != null) selectorRequests.add(selector);
+        final id = (body['data'] as List).single['campaignId'] as String? ?? 'high';
         chosen.add(id);
         if (id == 'high') onHigh?.call();
         final empty = (id == 'high' && !['elements', 'inline', 'tooltip'].contains(highMode)) || allEmpty;
@@ -108,6 +118,7 @@ void main() {
                   'variables': {'elements': [{'type': 'text', 'text': 'Other content', 'style': {}}]}}],
               }]},
               {
+                if (autoTooltipSelector) 'selector': 'tip',
                 'payload': [
                   if (prependOtherVariation)
                     {
@@ -193,6 +204,10 @@ void main() {
     highMode = 'empty';
     prependOtherVariation = false;
     splitData = false;
+    autoTooltipSelector = false;
+    highId = 'high';
+    anchorHeight = 40;
+    selectorRequests.clear();
     emptyMode = 'empty';
   });
   tearDownAll(() => server.close(force: true));
@@ -204,7 +219,12 @@ void main() {
         home: Builder(
           builder: (value) {
             context = value;
-            return const Scaffold();
+            return Scaffold(body: autoTooltipSelector ? Center(child: GravityAnchor(
+              selector: 'tip', builder: (_, onReady) {
+                ready = onReady;
+                return SizedBox(width: 40, height: anchorHeight);
+              },
+            )) : null);
           },
         ),
       ),
@@ -220,7 +240,83 @@ void main() {
         )
       : sdk.trackView(context: context, pageContext: page);
 
+  for (final attached in [false, true]) {
+    testWidgets('new screen releases only unattached tooltip (attached=$attached)', (tester) async {
+      highMode = 'tooltip';
+      highDelay = 0;
+      autoTooltipSelector = true;
+      final context = await host(tester);
+      await tester.runAsync(() => show(context, false));
+      if (attached) {
+        for (var i = 0; i < 8; i++) { await tester.pump(); }
+        expect(TooltipOverlay.isShowing, isTrue);
+      }
+      highMode = 'elements';
+      autoTooltipSelector = false;
+      highId = 'other';
+      await tester.runAsync(() => sdk.trackView(
+        context: context, pageContext: page.copyWith(location: '/other'),
+      ));
+      await tester.pumpAndSettle();
+      expect(chosen, ['high', 'other']);
+      expect(find.text('Low content'), attached ? findsNothing : findsOneWidget);
+      expect(TooltipOverlay.isShowing, attached);
+      TooltipOverlay.dismiss();
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      AnchorRegistry.instance.clear();
+    });
+  }
+
+  testWidgets('ready candidate requests after stale automatic waiting response', (tester) async {
+    highMode = 'tooltip';
+    highDelay = 0;
+    autoTooltipSelector = true;
+    anchorHeight = 0;
+    final context = await host(tester);
+    await tester.runAsync(() => show(context, false));
+    final owner = AnchorRegistry.instance.getAnchorData('tip')!;
+    ready();
+    noCampaigns = true;
+    await tester.runAsync(() => sdk.trackView(
+      context: context, pageContext: page.copyWith(location: '/other'),
+    ));
+    for (var i = 0; i < 10; i++) { await tester.pump(const Duration(milliseconds: 30)); }
+    anchorHeight = 40;
+    await host(tester);
+    expect(AnchorRegistry.instance.getAnchorData('tip'), same(owner));
+    ready();
+    for (var i = 0; i < 24; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(selectorRequests, ['tip']);
+    TooltipOverlay.dismiss();
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    AnchorRegistry.instance.clear();
+  });
+
   for (final event in [false, true]) {
+    testWidgets('automatic tooltip lock before attachment cancels without refetch (event=$event)', (tester) async {
+      highMode = 'tooltip'; highDelay = 0; autoTooltipSelector = true;
+      final context = await host(tester);
+      await tester.runAsync(() => show(context, event));
+      sdk.lockPresentation();
+      for (var i = 0; i < 8; i++) { await tester.pump(); }
+      sdk.unlockPresentation();
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      final showing = TooltipOverlay.isShowing;
+      TooltipOverlay.dismiss();
+      for (var i = 0; i < 8; i++) { await tester.pump(); }
+      await tester.pumpWidget(const SizedBox.shrink());
+      AnchorRegistry.instance.clear();
+      expect(chosen, ['high']);
+      expect(showing, isFalse);
+    });
     for (final noShow in [false, true]) {
       testWidgets('automatic split data selects requested campaign (event=$event, noShow=$noShow)', (tester) async {
         highMode = 'elements';
@@ -242,6 +338,21 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       });
     }
+    testWidgets('automatic event=$event shows tooltip campaign selector at visible anchor', (tester) async {
+      highMode = 'tooltip';
+      highDelay = 0;
+      autoTooltipSelector = true;
+      final context = await host(tester);
+      await tester.runAsync(() => show(context, event));
+      for (var i = 0; i < 8; i++) { await tester.pump(); }
+      final showing = TooltipOverlay.isShowing;
+      TooltipOverlay.dismiss();
+      for (var i = 0; i < 8; i++) { await tester.pump(); }
+      await tester.pumpWidget(const SizedBox.shrink());
+      AnchorRegistry.instance.clear();
+      expect(chosen, ['high']);
+      expect(showing, isTrue);
+    });
     testWidgets('automatic event=$event chooses requested later variation and loads only it', (tester) async {
       highMode = 'elements';
       highDelay = 0;

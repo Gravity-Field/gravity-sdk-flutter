@@ -202,8 +202,11 @@ class _GravityAnchorState extends State<GravityAnchor>
           _screenReturn &&
           AnchorRegistry.instance.wasClosedSilently(widget.selector),
     )) {
-      _hasRequestedContent = true;
-      _registration.requestedIdentity = IdentityVersion.current;
+      _hasRequestedContent =
+          _registration.candidateOnlyIdentity != IdentityVersion.current;
+      if (_hasRequestedContent) {
+        _registration.requestedIdentity = IdentityVersion.current;
+      }
       return;
     }
     _hasRequestedContent = true;

@@ -46,8 +46,15 @@ class ModalImpression {
   String? _presentationKey;
   WeakReference<NavigatorState>? _presentationNavigator;
 
+  static void _releaseInvalidUnattachedPresentations() {
+    for (final opening in List.of(_presentations.values)) {
+      if (opening._attachment == 0 && !opening.valid) opening.closed();
+    }
+  }
+
   /// A modal, fullscreen or bottom sheet opened by the SDK is still mounted.
   static bool get hasLivePresentation {
+    _releaseInvalidUnattachedPresentations();
     _presentations.removeWhere(
       (_, opening) => opening._presentationNavigator?.target?.mounted != true,
     );
@@ -56,6 +63,7 @@ class ModalImpression {
 
   bool claimPresentation(String campaignId, NavigatorState navigator) {
     if (_closed) return false;
+    _releaseInvalidUnattachedPresentations();
     // A Navigator can be disposed before the route builder ever mounts, so
     // neither ModalAppearance.dispose nor the route's popped future may run.
     _presentations.removeWhere(

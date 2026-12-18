@@ -86,6 +86,10 @@ class TooltipOverlay {
     AnchorData? requestOwner,
     required _PendingBudget budget,
   }) {
+    if (impression?.valid == false) {
+      impression?.closed();
+      return;
+    }
     if (GravitySDK.instance.isPresentationLocked) {
       logPresentationLockSkip(
         campaign.payload.firstOrNull?.campaignId ?? content.contentId,
@@ -103,6 +107,10 @@ class TooltipOverlay {
       content: content,
       campaign: campaign,
     );
+    if (!impression.valid) {
+      impression.closed();
+      return;
+    }
     void redeliver() => _show(
       context: context,
       content: content,
@@ -223,6 +231,7 @@ class _TooltipOpening extends PopEntry<Object?> {
       this,
       registration,
       identity,
+      isValid: () => impression.valid,
     );
     AnchorRegistry.instance.addVisibilityListener(_anchorChanged);
   }
@@ -293,6 +302,10 @@ class _TooltipOpening extends PopEntry<Object?> {
       AnchorRegistry.instance.contains(selector, registration) &&
       registration != null;
   void insert() {
+    if (!impression.valid) {
+      close(silent: true);
+      return;
+    }
     if (!current || !AnchorRegistry.instance.isVisible(registration!)) {
       if (identity == IdentityVersion.current) {
         _returnToPending();
@@ -677,7 +690,7 @@ class _WaitingForAnchor {
   void start({bool ready = true}) {
     _ready = ready;
     impression?.protectWhileWaiting();
-    AnchorRegistry.instance.retainWaitingResponse(selector, this, identity);
+    AnchorRegistry.instance.retainWaitingResponse(selector, this, identity, isValid: () => impression?.valid != false);
     AnchorRegistry.instance.addVisibilityListener(check);
     IdentityVersion.addListener(check);
     check();
@@ -704,7 +717,7 @@ class _WaitingForAnchor {
 
   void check() {
     if (_done) return;
-    if (identity != IdentityVersion.current) {
+    if (identity != IdentityVersion.current || impression?.valid == false) {
       finish();
       return;
     }
