@@ -870,12 +870,16 @@ class GravityRepo {
     );
   }
 
-  Future<void> triggerEventUrls(List<String> urls) async {
+  Future<void> triggerEventUrls(
+    List<String> urls, {
+    void Function(String url)? onDelivered,
+  }) async {
     triggerEventUrlsObserver?.call(List.unmodifiable(urls));
 
     for (final url in urls) {
       try {
         await _api.triggerEventUrl(url);
+        onDelivered?.call(url);
       } catch (e, stackTrace) {
         ErrorReporter.instance.report(
           message: ErrorReporter.messageForError(e),

@@ -7,6 +7,8 @@ import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 
+import 'inline_visible_impression.dart';
+
 class ContentEventsService {
   ContentEventsService._();
 
@@ -199,6 +201,24 @@ class ContentEventsService {
     }
   }
 
+  Future<void> _deliverVisibleImpression(
+    InlineVisibleImpression claim,
+    List<String> urls,
+  ) async {
+    try {
+      await claim.deliver(urls);
+    } catch (error, stackTrace) {
+      ErrorReporter.instance.report(
+        message: ErrorReporter.messageForError(error),
+        level: 'warning',
+        section: 'ContentEventsService._trackEvent',
+        stacktrace: stackTrace.toString(),
+        tags: {'category': 'tracking'},
+        cause: error,
+      );
+    }
+  }
+
   void _trackEvent({
     required ContentAction? action,
     required CampaignContent content,
@@ -218,7 +238,16 @@ class ContentEventsService {
 
       final urls = event.urls;
 
-      GravityRepo.instance.triggerEventUrls(urls);
+      final claim = action.action == Action.visibleImpression
+          ? inlineVisibleImpressionFor(content)
+          : null;
+      if (claim == null) {
+        GravityRepo.instance.triggerEventUrls(urls);
+      } else {
+        _deliverVisibleImpression(claim, urls);
+      }
+
+      if (callbackTrackingEvent && claim != null && !claim.claimCallback()) return;
 
       if (callbackTrackingEvent) {
         final event = switch (action.action) {

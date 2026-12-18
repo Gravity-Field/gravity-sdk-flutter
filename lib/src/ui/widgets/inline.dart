@@ -4,6 +4,7 @@ import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/inline/inline_content.dart';
 import 'package:gravity_sdk/src/utils/identity_version.dart';
+import 'package:gravity_sdk/src/utils/inline_content_loader.dart';
 import 'package:gravity_sdk/src/utils/request_value.dart';
 
 class GravityInlineWidget extends StatefulWidget {
@@ -79,7 +80,8 @@ class _GravityInlineWidgetState extends State<GravityInlineWidget> {
     final revision = ++_loadRevision;
     final identityVersion = IdentityVersion.current;
     try {
-      final response = await GravitySDK.instance.getContentBySelector(
+      final response = await loadInlineContent(
+        placeholderId: widget.placeholderId,
         selector: widget.selector,
         pageContext: widget.pageContext,
         rules: widget.rules,
