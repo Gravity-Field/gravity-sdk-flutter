@@ -2,6 +2,7 @@ import 'package:collection/collection.dart' show mergeSort;
 import 'utils/in_app_presentation_gate.dart';
 import 'utils/modal_impression.dart';
 import 'utils/in_app_dismissal.dart';
+import 'utils/in_app_route.dart';
 import 'package:flutter/material.dart' hide Action;
 import 'package:gravity_sdk/src/models/internal/delivery_type.dart';
 import 'package:gravity_sdk/src/models/internal/template_system_name.dart';
@@ -1432,6 +1433,16 @@ class GravitySDK {
   }) {
     if (!context.mounted) return;
 
+    if (const [
+          DeliveryMethod.modal,
+          DeliveryMethod.bottomSheet,
+          DeliveryMethod.fullScreen,
+        ].contains(currentContent.deliveryMethod) &&
+        InAppRoute.isOwned(context) &&
+        !InAppRoute.canAct(context)) {
+      return;
+    }
+
     final matches = <CampaignContent>[];
     if (onClick.step != null) {
       for (final variation in campaign.payload) {
@@ -1539,8 +1550,7 @@ class GravitySDK {
       case DeliveryMethod.modal:
       case DeliveryMethod.bottomSheet:
       case DeliveryMethod.fullScreen:
-        final navigator = Navigator.of(context);
-        if (navigator.canPop()) navigator.pop();
+        InAppRoute.close(context);
       case DeliveryMethod.tooltip:
         TooltipOverlay.dismiss(legacyStep: true);
       case DeliveryMethod.inline:

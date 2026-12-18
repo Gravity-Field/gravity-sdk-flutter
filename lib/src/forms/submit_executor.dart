@@ -14,6 +14,7 @@ import '../models/internal/campaign_content.dart';
 import '../models/internal/element.dart';
 import '../repos/gravity_repo.dart';
 import '../utils/logger.dart';
+import '../utils/in_app_route.dart';
 import 'condition_evaluator.dart';
 import 'form_session.dart';
 import 'input_validity.dart';
@@ -176,7 +177,7 @@ class SubmitExecutor {
       campaign: campaign,
     );
     if (won && context.mounted) {
-      Navigator.of(context).pop();
+      InAppRoute.close(context);
     }
   }
 

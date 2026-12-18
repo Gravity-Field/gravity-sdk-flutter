@@ -25,6 +25,7 @@ import 'package:gravity_sdk/src/models/internal/element.dart';
 import 'package:gravity_sdk/src/models/internal/variables.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 import 'package:gravity_sdk/src/utils/logger.dart';
+import 'package:gravity_sdk/src/utils/in_app_route.dart';
 import 'package:gravity_sdk/src/utils/on_click_handler.dart';
 import 'package:talker/talker.dart' as talker_lib;
 
@@ -149,6 +150,8 @@ Future<BuildContext> _pumpFormRoute(WidgetTester tester) async {
       context: hostContext,
       builder: (context) {
         formContext = context;
+        // Model the ownership normally registered by the SDK surface.
+        InAppRoute.register(context);
         return const SizedBox(
           key: ValueKey('form-route'),
           height: 120,

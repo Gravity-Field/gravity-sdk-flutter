@@ -9,6 +9,7 @@ import '../../../models/external/campaign.dart';
 import '../../../models/actions/action.dart';
 import '../../../models/internal/drag_handle.dart';
 import '../../../utils/on_click_handler.dart';
+import '../../../utils/in_app_route.dart';
 import '../../widgets/close_button.dart';
 import '../../widgets/gravity_elements_column.dart';
 
@@ -67,6 +68,7 @@ class _BottomSheetContentState extends State<BottomSheetContent> {
   );
 
   Widget _buildContent(BuildContext context) {
+    InAppRoute.register(context);
     final frameUi = widget.content.variables.frameUI;
     final container = frameUi?.container;
     final close = frameUi?.close;
@@ -113,6 +115,7 @@ class _BottomSheetContentState extends State<BottomSheetContent> {
                         CrossAxisAlignment.center,
                     mainAxisSize: MainAxisSize.min,
                     onClickCallback: (element, action) {
+                      if (!InAppRoute.canAct(context)) return;
                       if (action.action == Action.unknown) {
                         // The session owns draft protection across campaign steps.
                         // Ignore taps while protected or while this route is closing.
@@ -135,7 +138,7 @@ class _BottomSheetContentState extends State<BottomSheetContent> {
                                 action.action == Action.cancel),
                       );
                       if (shouldPop) {
-                        Navigator.of(context).pop();
+                        InAppRoute.close(context);
                       }
                     },
                   ),
@@ -144,18 +147,27 @@ class _BottomSheetContentState extends State<BottomSheetContent> {
                   GravityCloseButtonWidget(
                     close: close,
                     onClickCallback: (action) {
+                      if (!InAppRoute.canAct(context)) return;
+                      if (action.action == Action.openStep) {
+                        onClickHandler.handeOnClick(action, context);
+                        return;
+                      }
                       impression.explicitClose();
                       onClickHandler.handeOnClick(
                         action,
                         context,
                         explicitClose: true,
                       );
-                      Navigator.of(context).pop();
+                      if (action.action != Action.openStep ||
+                          action.closeOnClick) {
+                        InAppRoute.close(context);
+                      }
                     },
                     onClose: () {
+                      if (!InAppRoute.canAct(context)) return;
                       impression.explicitClose();
                       onClickHandler.finishExplicitClose();
-                      Navigator.of(context).pop();
+                      InAppRoute.close(context);
                     },
                   ),
               ],
