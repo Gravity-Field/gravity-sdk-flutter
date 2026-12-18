@@ -1012,8 +1012,11 @@ class GravitySDK {
       if (root == null || _requiresPlacement(root, campaign!)) return content;
     }
 
+    final hasRequestedVariation = content.data.any((campaign) =>
+        campaign.payload.any((payload) => payload.campaignId == campaignId));
     for (final campaign in content.data) {
       for (final payload in campaign.payload) {
+        if (hasRequestedVariation && payload.campaignId != campaignId) continue;
         for (final content in payload.contents) {
           ContentEventsService.instance.sendContentLoaded(
             content: content,
@@ -1162,15 +1165,19 @@ class GravitySDK {
       );
     }
 
-    if (notifyContentLoaded) _notifyContentLoadedWithDetails(response);
+    if (notifyContentLoaded) _notifyContentLoadedWithDetails(response, campaignId: campaignId);
     return response;
   }
 
   void _notifyContentLoadedWithDetails(
-    GravityDataResponse<ContentResponse> response,
-  ) {
+    GravityDataResponse<ContentResponse> response, {
+    String? campaignId,
+  }) {
+    final hasRequestedVariation = campaignId != null && response.data.data.any((campaign) =>
+        campaign.payload.any((payload) => payload.campaignId == campaignId));
     for (final campaign in response.data.data) {
       for (final payload in campaign.payload) {
+        if (hasRequestedVariation && payload.campaignId != campaignId) continue;
         for (final content in payload.contents) {
           ContentEventsService.instance.sendContentLoaded(
             content: content,
@@ -1398,7 +1405,7 @@ class GravitySDK {
       json: detailed.json,
       delayTime: delayTime,
     );
-    _notifyContentLoadedWithDetails(response);
+    _notifyContentLoadedWithDetails(response, campaignId: campaign.campaignId);
     return response;
   }
 

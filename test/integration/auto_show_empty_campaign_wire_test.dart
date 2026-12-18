@@ -33,6 +33,8 @@ void main() {
   var lowDelay = 0;
   var highDelay = 1000;
   var highMode = 'empty';
+  var prependOtherVariation = false;
+  var splitData = false;
   Future<void>? newer;
   void Function()? onHigh;
 
@@ -100,8 +102,22 @@ void main() {
           jsonEncode({
             'user': {'uid': 'uid-$serial', 'ses': 'ses-$serial'},
             'data': [
+              if (splitData) {'payload': [{
+                'campaignId': 'other', 'experienceId': 'other-e', 'variationId': 'other-v', 'decisionId': 'other-d',
+                'contents': [{'contentId': 'other', 'contentType': 'native', 'deliveryMethod': 'modal',
+                  'variables': {'elements': [{'type': 'text', 'text': 'Other content', 'style': {}}]}}],
+              }]},
               {
                 'payload': [
+                  if (prependOtherVariation)
+                    {
+                      'campaignId': 'other', 'experienceId': 'other-e', 'variationId': 'other-v', 'decisionId': 'other-d',
+                      'contents': [{
+                        'contentId': 'other', 'deliveryMethod': 'modal', 'contentType': 'native',
+                        'variables': {'onLoad': {'action': 'load'}, 'elements': [{'type': 'text', 'text': 'Other content', 'style': {}}]},
+                        'events': [{'type': 'load', 'urls': []}],
+                      }],
+                    },
                   {
                     'campaignId': id,
                     'experienceId': 'e',
@@ -175,6 +191,8 @@ void main() {
     lowDelay = 0;
     highDelay = 1000;
     highMode = 'empty';
+    prependOtherVariation = false;
+    splitData = false;
     emptyMode = 'empty';
   });
   tearDownAll(() => server.close(force: true));
@@ -203,6 +221,47 @@ void main() {
       : sdk.trackView(context: context, pageContext: page);
 
   for (final event in [false, true]) {
+    for (final noShow in [false, true]) {
+      testWidgets('automatic split data selects requested campaign (event=$event, noShow=$noShow)', (tester) async {
+        highMode = 'elements';
+        highDelay = 0;
+        splitData = true;
+        final context = await host(tester);
+        if (noShow) {
+          final response = await tester.runAsync(() => event
+            ? sdk.triggerEventNoShow(events: [CustomEvent(type: 'test', name: 'test')], pageContext: page)
+            : sdk.trackViewNoShow(pageContext: page));
+          expect(response!.data.data.first.payload.first.campaignId, 'high');
+          expect(response.json['data'][0]['payload'][0]['campaignId'], 'other');
+        } else {
+          await tester.runAsync(() => show(context, event));
+          await tester.pumpAndSettle();
+          expect(find.text('High content'), findsOneWidget);
+          expect(find.text('Other content'), findsNothing);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+    testWidgets('automatic event=$event chooses requested later variation and loads only it', (tester) async {
+      highMode = 'elements';
+      highDelay = 0;
+      prependOtherVariation = true;
+      final loaded = <String>[];
+      sdk.gravityEventCallback = (event) {
+        if (event is ContentLoadEvent) loaded.add(event.content.contentId);
+      };
+      addTearDown(() => sdk.gravityEventCallback = null);
+      final context = await host(tester);
+      await tester.runAsync(() => show(context, event));
+      await tester.pumpAndSettle();
+      expect(chosen, ['high']);
+      expect(loaded, ['high']);
+      expect(find.text('High content'), findsOneWidget);
+      expect(find.text('Other content'), findsNothing);
+      expect(loaded, ['high']);
+      Navigator.of(context).pop();
+      await tester.pumpAndSettle();
+    });
     for (final method in ['inline', 'tooltip']) {
       testWidgets('automatic event=$event skips $method without delay or load', (tester) async {
         highMode = method;

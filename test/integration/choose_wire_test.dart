@@ -15,6 +15,7 @@ import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../support/product_slots_fixture.dart';
+import 'package:gravity_sdk/src/utils/step_resolver.dart';
 
 /// Wire-level tests: real GravityRepo -> RequestBatcher -> Api -> HTTP against
 /// a local server (via proxyUrl), asserting how many POST /choose calls go out
@@ -454,7 +455,90 @@ void main() {
     expect(r1.data.single.selector, 'deep-sel');
     // The requested campaign is the SECOND payload entry.
     expect(r2.data.single.payload.map((p) => p.campaignId), contains('deep-cid'));
+    expect(r2.data.single.payload.first.campaignId, 'deep-cid');
+    expect(r2.data.single.payload.map((p) => p.campaignId), ['deep-cid', 'other-cid']);
   });
+
+  for (final details in [false, true]) {
+    test('single choose selects requested data entry and preserves raw tree (details=$details)', () async {
+      nextResponseCampaigns = [
+        for (final id in ['other', 'requested']) {'payload': [payloadFor(id)..['contents'] = [
+          {'contentId': '$id-root', 'contentType': 'native', 'deliveryMethod': 'modal', 'variables': <String, dynamic>{}},
+          {'contentId': '$id-step', 'step': 1, 'contentType': 'native', 'deliveryMethod': 'modal', 'variables': <String, dynamic>{}},
+        ]]},
+      ];
+      final ContentResponse response;
+      if (details) {
+        final result = await GravitySDK.instance.getContentByCampaignIdWithDetails(campaignId: 'requested', pageContext: ctx());
+        expect(result.json['data'][0]['payload'][0]['campaignId'], 'other');
+        response = result.data;
+      } else {
+        response = await GravitySDK.instance.getContentByCampaignId(campaignId: 'requested', pageContext: ctx());
+      }
+      expect(response.data.first.payload.first.campaignId, 'requested');
+      expect(response.data, hasLength(2));
+      expect(response.data.expand((c) => c.payload).expand((p) => p.contents).map((c) => c.contentId), containsAll(['requested-root', 'requested-step', 'other-root', 'other-step']));
+    });
+    test('SDK keeps legacy load notifications when requested id is absent (details=$details)', () async {
+      nextResponseCampaigns = [{'payload': [
+        for (final id in ['legacy-a', 'legacy-b']) payloadFor(id)..['contents'] = [{
+          'contentId': id, 'contentType': 'native', 'deliveryMethod': 'modal',
+          'variables': {'onLoad': {'action': 'load'}},
+          'events': [{'type': 'load', 'urls': []}],
+        }],
+      ]}];
+      final loaded = <String>[];
+      GravitySDK.instance.gravityEventCallback = (event) {
+        if (event is ContentLoadEvent) loaded.add(event.content.contentId);
+      };
+      addTearDown(() => GravitySDK.instance.gravityEventCallback = null);
+      if (details) {
+        await GravitySDK.instance.getContentByCampaignIdWithDetails(campaignId: 'absent', pageContext: ctx());
+      } else {
+        await GravitySDK.instance.getContentByCampaignId(campaignId: 'absent', pageContext: ctx());
+      }
+      expect(loaded, ['legacy-a', 'legacy-b']);
+    });
+    test('SDK selects requested variation for roots steps and loads (details=$details)', () async {
+      Map<String, dynamic> variation(String id) => payloadFor(id)..['contents'] = [
+        for (final step in [null, 1]) {
+          'contentId': '$id-$step', 'step': step, 'contentType': 'native', 'deliveryMethod': 'modal',
+          'variables': {'onLoad': {'action': 'load'}, 'elements': [{'type': 'text', 'text': id, 'style': {}}]},
+          'events': [{'type': 'load', 'urls': []}],
+        },
+      ];
+      nextResponseCampaigns = [{'payload': [variation('other'), variation('requested')]}];
+      final loaded = <String>[];
+      GravitySDK.instance.gravityEventCallback = (event) {
+        if (event is ContentLoadEvent) loaded.add(event.content.contentId);
+      };
+      addTearDown(() => GravitySDK.instance.gravityEventCallback = null);
+      final ContentResponse response;
+      if (details) {
+        final result = await GravitySDK.instance.getContentByCampaignIdWithDetails(campaignId: 'requested', pageContext: ctx());
+        response = result.data;
+        expect(result.json['data'][0]['payload'][0]['campaignId'], 'other');
+      } else {
+        response = await GravitySDK.instance.getContentByCampaignId(campaignId: 'requested', pageContext: ctx());
+      }
+      final campaign = response.data.single;
+      expect(campaign.payload.map((v) => v.campaignId), ['requested', 'other']);
+      expect(resolveRootContent(campaign.payload.first.contents)!.contentId, 'requested-null');
+      expect(resolveStepContent(campaign, 1)!.contentId, 'requested-1');
+      expect(loaded, ['requested-null', 'requested-1']);
+    });
+  }
+
+  for (final reorder in [false, true]) {
+    test('identical concurrent campaign requests share selected response (reorder=$reorder)', () async {
+      nextResponseCampaigns = [{'payload': [if (reorder) payloadFor('other'), payloadFor('requested')]}];
+      Future<ContentResponse> load() => GravityRepo.instance.getContentByCampaignId(campaignId: 'requested', pageContext: ctx(), options: const Options(), contentSetting: const ContentSettings());
+      final responses = await Future.wait([load(), load()]);
+      expect(recordedBodies, hasLength(1));
+      expect(identical(responses.first, responses.last), isTrue);
+      expect(responses.first.data.first.payload.first.campaignId, 'requested');
+    });
+  }
 
   test('colliding identifiers on a cold session adopt the first wave session', () async {
     final f1 = choose('cold');

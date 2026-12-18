@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+import '../utils/requested_variation.dart';
 import 'package:crypto/crypto.dart';
 import 'package:gravity_sdk/src/utils/in_app_presentation_gate.dart';
 
@@ -730,7 +731,7 @@ class GravityRepo {
     final response = await _chooseBatcher.schedule(requestData);
 
     await _sessionManager.saveUser(customUser, response.serverUser, capturedGen);
-    return response;
+    return requestedCampaignFirst(response, campaignId);
   }
 
   Future<ContentResponse> getContentBySelector({
@@ -1372,7 +1373,7 @@ class GravityRepo {
 
       await _finalizeSession(customUser, content.serverUser, ownership.completer, ownership.generation);
 
-      return GravityDataResponse(data: content, json: json);
+      return GravityDataResponse(data: requestedCampaignFirst(content, campaignId), json: json);
     } catch (error, stackTrace) {
       _handleSessionFailure(ownership.completer, error, stackTrace);
       ErrorReporter.instance.report(
