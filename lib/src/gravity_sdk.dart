@@ -126,7 +126,6 @@ class GravitySDK {
     LogLevel logLevel = LogLevel.info,
   }) async {
     offlineQueue.validate();
-    IdentityVersion.bump();
     final queueChanged =
         !_initializedOnce || apiKey != this.apiKey || section != this.section;
     _initializedOnce = true;
@@ -137,6 +136,7 @@ class GravitySDK {
     this.gravityContentCallback = gravityContentCallback;
 
     LoggerManager.instance.configure(logLevel);
+    IdentityVersion.bump(reloadInline: queueChanged);
 
     final outbox = GravityRepo.instance.outbox;
     await outbox.start();

@@ -8,6 +8,7 @@ import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/repos/gravity_repo.dart';
 
 import 'inline_visible_impression.dart';
+import 'inline_content_owner.dart';
 
 class ContentEventsService {
   ContentEventsService._();
@@ -182,6 +183,7 @@ class ContentEventsService {
     required CampaignContent content,
     required Campaign campaign,
   }) {
+    if (!InlineContentOwner.isCurrent(content)) return;
     try {
       final event = content.events?.firstWhereOrNull(
         (event) => event.rawType == contentClickEventType,
@@ -225,6 +227,13 @@ class ContentEventsService {
     required Campaign campaign,
     bool callbackTrackingEvent = true,
   }) {
+    final manualVisibility =
+        !callbackTrackingEvent && action?.action == Action.visibleImpression;
+    if (manualVisibility
+        ? !InlineContentOwner.isSameIdentity(content)
+        : !InlineContentOwner.isCurrent(content)) {
+      return;
+    }
     try {
       if (action == null) return;
       // Unknown actions must not match unknown event types such as `click`.

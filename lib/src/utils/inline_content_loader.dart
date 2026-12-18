@@ -13,12 +13,14 @@ Future<ContentResponse> loadInlineContent({
   String? placeholderId,
   required PageContext pageContext,
   List<RtRule>? rules,
+  bool Function()? isCurrent,
 }) async {
   final sdk = GravitySDK.instance;
   if (sdk.apiKey.isEmpty || sdk.section.isEmpty) {
     throw Exception('GravitySDK is not initialized. Call initialize() first.');
   }
-  final identityVersion = IdentityVersion.current;
+  final identityVersion = IdentityVersion.inlineCurrent;
+  bool current() => identityVersion == IdentityVersion.inlineCurrent && (isCurrent?.call() ?? true);
   final response = selector != null
       ? await GravityRepo.instance.getContentBySelector(
           selector: selector,
@@ -36,7 +38,7 @@ Future<ContentResponse> loadInlineContent({
           contentSetting: sdk.contentSettings,
           rules: rules,
         );
-  if (identityVersion != IdentityVersion.current) {
+  if (!current()) {
     return ContentResponse(user: const User());
   }
   final content = prepareInlineVisibility(
@@ -47,6 +49,7 @@ Future<ContentResponse> loadInlineContent({
   for (final campaign in content.data) {
     for (final payload in campaign.payload) {
       for (final content in payload.contents) {
+        if (!current()) return ContentResponse(user: const User());
         ContentEventsService.instance.sendContentLoaded(
           content: content,
           campaign: campaign,

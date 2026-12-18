@@ -249,6 +249,35 @@ void main() {
     await tester.pump();
   }
 
+  for (final list in [false, true]) {
+    for (final dispose in [false, true]) {
+      testWidgets('manual visibility retries after dispose=$dispose list=$list for same user', (tester) async {
+        failures = 1;
+        multipleUrls = true;
+        await mount(tester, list: list);
+        final event = events.whereType<ContentLoadEvent>().single;
+        visible(tester);
+        await drain(tester);
+        expect(tracking.where((url) => url == '/vis'), hasLength(1));
+        if (dispose) {
+          await finish(tester);
+        } else {
+          await mount(tester, location: '/two', list: list);
+        }
+        report(event);
+        await drain(tester);
+        expect(tracking.where((url) => url == '/a'), hasLength(1));
+        expect(tracking.where((url) => url == '/vis'), hasLength(2));
+        GravitySDK.instance.setUser('next-user', 'next-session');
+        report(event);
+        await drain(tester);
+        expect(tracking.where((url) => url == '/a'), hasLength(1));
+        expect(tracking.where((url) => url == '/vis'), hasLength(2));
+        await finish(tester);
+      });
+    }
+  }
+
   for (final hostFirst in [true, false]) {
     testWidgets(
       '${hostFirst ? "host" : "SDK"} first shares request but preserves SDK callback',

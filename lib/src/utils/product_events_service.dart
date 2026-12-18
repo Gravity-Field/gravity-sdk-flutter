@@ -4,6 +4,7 @@ import '../../gravity_sdk.dart';
 import '../data/error_reporting/error_reporter.dart';
 import '../models/actions/product_action.dart';
 import '../repos/gravity_repo.dart';
+import 'inline_content_owner.dart';
 
 class ProductEventsService {
   ProductEventsService._();
@@ -47,6 +48,7 @@ class ProductEventsService {
     required Campaign campaign,
     bool callbackTrackingEvent = true,
   }) {
+    if (!InlineContentOwner.isCurrent(content)) return;
     try {
       final event = slot.events?.firstWhereOrNull((event) => event.type == action);
 

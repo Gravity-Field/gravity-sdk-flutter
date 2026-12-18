@@ -5,6 +5,7 @@ import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/utils/product_events_service.dart';
 import 'package:gravity_sdk/src/utils/modal_impression.dart';
 import 'package:gravity_sdk/src/utils/product_impression_ledger.dart';
+import 'package:gravity_sdk/src/utils/inline_content_owner.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../models/internal/product_container_type.dart';
@@ -150,7 +151,7 @@ class _GravityProductsContainerState extends State<GravityProductsContainer> {
       key: ValueKey((this, _scopeOf(widget), slot.slotId, index)),
       onVisibilityChanged: (info) {
         final Object identity = slot.slotId == null ? (index: index) : (slot: slot.slotId!);
-        if (!mounted || _visibleProductIds.contains(identity)) return;
+        if (!mounted || !InlineContentOwner.isCurrent(widget.content) || _visibleProductIds.contains(identity)) return;
 
         var visiblePercentage = info.visibleFraction * 100;
         if (visiblePercentage >= 50) {

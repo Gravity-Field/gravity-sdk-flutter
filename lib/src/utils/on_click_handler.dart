@@ -15,6 +15,7 @@ import 'package:gravity_sdk/src/models/external/tracking_event.dart';
 
 import '../models/internal/campaign_content.dart';
 import '../repos/gravity_repo.dart';
+import 'inline_content_owner.dart';
 
 class OnClickHandler {
   final CampaignContent content;
@@ -38,6 +39,7 @@ class OnClickHandler {
     BuildContext context, {
     bool explicitClose = false,
   }) {
+    if (!InlineContentOwner.isCurrent(content)) return;
     try {
       if (explicitClose) {
         (impression ?? ModalImpressionScope.maybeOf(context))?.explicitClose();

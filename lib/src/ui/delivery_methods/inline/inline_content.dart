@@ -4,6 +4,7 @@ import 'package:gravity_sdk/src/utils/on_click_handler.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../utils/content_events_service.dart';
+import '../../../utils/inline_content_owner.dart';
 import '../../../utils/product_impression_ledger.dart';
 import '../../widgets/gravity_elements_column.dart';
 
@@ -36,7 +37,7 @@ class _InlineContentState extends State<InlineContent> {
     onClickHandler = OnClickHandler(campaign: widget.campaign, content: widget.content);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || !InlineContentOwner.isCurrent(widget.content)) return;
       final state = widget.listImpressionState;
       if (state?.hasImpression == true) return;
       if (state != null) state.hasImpression = true;
@@ -46,6 +47,7 @@ class _InlineContentState extends State<InlineContent> {
 
   @override
   Widget build(BuildContext context) {
+    if (!InlineContentOwner.isCurrent(widget.content)) return const SizedBox.shrink();
     final frameUi = widget.content.variables.frameUI;
     final container = frameUi?.container;
     final products = widget.content.products;
@@ -61,7 +63,7 @@ class _InlineContentState extends State<InlineContent> {
           ? ValueKey(contentId)
           : ObjectKey(widget.listImpressionState),
       onVisibilityChanged: (info) {
-        if (!mounted || _hasBeenVisible || widget.listImpressionState?.hasBeenVisible == true) return;
+        if (!mounted || !InlineContentOwner.isCurrent(widget.content) || _hasBeenVisible || widget.listImpressionState?.hasBeenVisible == true) return;
 
         var visiblePercentage = info.visibleFraction * 100;
         if (visiblePercentage >= 50) {

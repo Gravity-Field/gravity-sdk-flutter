@@ -10,6 +10,7 @@ import 'package:gravity_sdk/src/data/session/session_manager.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/inline/inline_content.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
+import 'package:gravity_sdk/src/utils/product_events_service.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -32,6 +33,7 @@ void main() {
   Completer<void>? held;
   var loaded = 0;
   var sameContent = false;
+  var userContent = false;
 
   List<RtRule> rules(String value) => [
     RtRule(
@@ -78,6 +80,7 @@ void main() {
     String selector = 'slot',
     String? placeholderId = 'first',
     PageContext context = page,
+    VoidCallback? afterLoaded,
   }) => tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -87,7 +90,7 @@ void main() {
           placeholderId: placeholderId,
           pageContext: context,
           rules: value,
-          onLoaded: () => loaded++,
+          onLoaded: () { loaded++; afterLoaded?.call(); },
         ),
       ),
     ),
@@ -117,7 +120,7 @@ void main() {
               as Map<String, dynamic>;
       bodies.add(body);
       final first = bodies.length == 1;
-      final value =
+      final value = userContent ? ((body['user'] as Map?)?['custom'] as String? ?? 'anonymous') :
           (((body['data'] as List).single as Map)['rules'] as List?)
                   ?.first['conditions'][0]['arguments'][0]['value'][0]
               as String? ??
@@ -153,6 +156,7 @@ void main() {
                         'contentType': 'native',
                         'deliveryMethod': 'inline',
                         'variables': {
+                          'onLoad': {'action': 'load'},
                           'onImpression': {'action': 'impression'},
                           'frameUI': {
                             'container': {
@@ -165,11 +169,13 @@ void main() {
                             {
                               'type': 'text',
                               'text': value,
+                              'onClick': {'action': 'follow_url', 'url': 'https://example.test'},
                               'style': {'fontSize': 20},
                             },
                           ],
                         },
                         'events': [
+                          {'type': 'load', 'urls': []},
                           {'type': 'impression', 'urls': []},
                         ],
                       },
@@ -200,6 +206,7 @@ void main() {
     held = null;
     loaded = 0;
     sameContent = false;
+    userContent = false;
   });
   tearDown(() {
     if (held?.isCompleted == false) held!.complete();
@@ -217,6 +224,144 @@ void main() {
         await tester.pump(const Duration(milliseconds: 20));
       }
       await tester.pump(const Duration(seconds: 30));
+    });
+  }
+
+  testWidgets('identity change invalidates mounted inline tap and product callbacks synchronously', (tester) async {
+    cleanup(tester);
+    userContent = true;
+    await mount(tester, rules('A'));
+    await drive(tester, () => loaded == 1);
+    final old = tester.widget<InlineContent>(find.byType(InlineContent));
+    final position = tester.getCenter(find.text('inline-user'));
+    events.clear();
+    GravitySDK.instance.setUser('next-user', 'next-session');
+    await tester.tapAt(position);
+    ProductEventsService.instance.sendProductVisibleImpression(
+      slot: Slot.fromJson({'item': <String, dynamic>{}, 'fallback': false, 'strId': 1, 'events': [{'type': 'visible_impression', 'urls': <String>[] }]}),
+      content: old.content, campaign: old.campaign);
+    expect(events.whereType<FollowUrlEvent>(), isEmpty);
+    expect(events.whereType<ProductImpressionEvent>(), isEmpty);
+    await tester.pump();
+    await drive(tester, () => loaded == 2);
+  });
+
+  testWidgets('post-frame identity change suppresses previous inline impressions', (tester) async {
+    cleanup(tester);
+    userContent = true;
+    final shownUnderNext = <String>[];
+    GravitySDK.instance.gravityEventCallback = (event) {
+      events.add(event);
+      if (event is ContentImpressionEvent && GravitySDK.instance.user?.custom == 'next-user') shownUnderNext.add(event.content.contentId);
+    };
+    addTearDown(() => GravitySDK.instance.gravityEventCallback = events.add);
+    await mount(tester, rules('A'), afterLoaded: () {
+      if (loaded == 1) WidgetsBinding.instance.addPostFrameCallback((_) => GravitySDK.instance.setUser('next-user', 'next-session'));
+    });
+    await drive(tester, () => loaded == 2 && shownUnderNext.isNotEmpty);
+    expect(shownUnderNext, ['inline-next-user']);
+  });
+
+  testWidgets('identical initialize retains loaded inline and impressions', (tester) async {
+    cleanup(tester);
+    await mount(tester, rules('A'));
+    await drive(tester, () => loaded == 1);
+    final original = tester.widget<InlineContent>(find.byType(InlineContent)).content;
+    final impressions = events.whereType<ContentImpressionEvent>().length;
+    final loads = events.whereType<ContentLoadEvent>().length;
+    await tester.runAsync(() => GravitySDK.instance.initialize(apiKey: 'inline', section: 'inline', gravityEventCallback: events.add));
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(bodies, hasLength(1));
+    expect(loaded, 1);
+    expect(tester.widget<InlineContent>(find.byType(InlineContent)).content, same(original));
+    expect(events.whereType<ContentImpressionEvent>(), hasLength(impressions));
+    expect(events.whereType<ContentLoadEvent>(), hasLength(loads));
+  });
+
+  testWidgets('setUser during sibling build safely reloads inline', (tester) async {
+    cleanup(tester);
+    userContent = true;
+    var change = false;
+    late StateSetter rebuild;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: StatefulBuilder(builder: (_, set) {
+      rebuild = set;
+      return Column(children: [
+        GravityInlineWidget(selector: 'slot', placeholderId: 'first', pageContext: page, rules: rules('A'), onLoaded: () => loaded++),
+        Builder(builder: (_) {
+          if (change) { change = false; GravitySDK.instance.setUser('next-user', 'next-session'); }
+          return const SizedBox.shrink();
+        }),
+      ]);
+    }))));
+    await drive(tester, () => loaded == 1);
+    rebuild(() => change = true);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await drive(tester, () => loaded == 2);
+    expect(shown(tester), 'inline-next-user');
+  });
+
+  for (final reset in [false, true]) {
+    testWidgets('loaded inline reloads identical parameters after ${reset ? 'resetUser' : 'setUser'}', (tester) async {
+      cleanup(tester);
+      userContent = true;
+      await mount(tester, rules('A'));
+      await drive(tester, () => loaded == 1);
+      expect(shown(tester), 'inline-inline-user');
+      if (reset) {
+        await tester.runAsync(GravitySDK.instance.resetUser);
+      } else {
+        GravitySDK.instance.setUser('next-user', 'next-session');
+      }
+      await tester.pump();
+      expect(shown(tester), isNull);
+      await drive(tester, () => loaded == 2);
+      expect(shown(tester), reset ? 'inline-anonymous' : 'inline-next-user');
+      expect(bodies, hasLength(2));
+    });
+  }
+
+  testWidgets('inline load rechecks identity before every notification', (tester) async {
+    cleanup(tester);
+    userContent = true;
+    var changed = false;
+    GravitySDK.instance.gravityEventCallback = (event) {
+      events.add(event);
+      if (event is ContentLoadEvent && !changed) {
+        changed = true;
+        GravitySDK.instance.setUser('next-user', 'next-session');
+      }
+    };
+    addTearDown(() => GravitySDK.instance.gravityEventCallback = events.add);
+    await mount(tester, rules('A'));
+    await drive(tester, () => loaded == 1);
+    expect(shown(tester), 'inline-next-user');
+    expect(events.whereType<ContentLoadEvent>().map((event) => event.content.contentId),
+      ['inline-inline-user', 'inline-next-user', 'inline-next-user']);
+  });
+
+  for (final dispose in [false, true]) {
+    testWidgets('obsolete inline load suppresses notifications (dispose=$dispose)', (tester) async {
+      cleanup(tester);
+      holdFirst = true;
+      await mount(tester, rules('A'));
+      await drive(tester, () => held != null);
+      if (dispose) {
+        await tester.pumpWidget(const SizedBox.shrink());
+      } else {
+        await mount(tester, rules('B'));
+      }
+      held!.complete();
+      if (!dispose) await drive(tester, () => loaded == 1);
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(events.whereType<ContentLoadEvent>().map((event) => event.content.contentId), dispose ? isEmpty : ['inline-B', 'inline-B']);
+      expect(loaded, dispose ? 0 : 1);
     });
   }
 

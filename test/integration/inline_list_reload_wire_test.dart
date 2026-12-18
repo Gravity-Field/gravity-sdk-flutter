@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/api/api.dart';
 import 'package:gravity_sdk/src/models/internal/device.dart';
+import 'package:gravity_sdk/src/utils/on_click_handler.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/inline/inline_content.dart';
 import 'package:gravity_sdk/src/utils/device_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -125,11 +126,13 @@ void main() {
                             },
                           },
                           'onImpression': {'action': 'impression'},
+                          'onLoad': {'action': 'load'},
                           'onVisibleImpression': {
                             'action': 'visible_impression',
                           },
                         },
                         'events': [
+                          {'type': 'load', 'urls': []},
                           {
                             'type': 'impression',
                             'urls': [
@@ -162,6 +165,7 @@ void main() {
     GravitySDK.instance.setOptions(proxyUrl: 'http://127.0.0.1:${server.port}');
   });
   setUp(() {
+    GravitySDK.instance.setUser('list', 'session');
     requests.clear();
     events.clear();
     tracking.clear();
@@ -181,6 +185,81 @@ void main() {
   }
 
   void cleanup(WidgetTester tester) => addTearDown(() => finish(tester));
+  testWidgets('identity change invalidates mounted inline list handlers synchronously', (tester) async {
+    cleanup(tester);
+    await mount(tester);
+    await drive(tester, () => shown(tester) != null);
+    final old = tester.widget<InlineContent>(find.byType(InlineContent).first);
+    final context = tester.element(find.byType(InlineContent).first);
+    events.clear();
+    GravitySDK.instance.setUser('next-user', 'next-session');
+    OnClickHandler(content: old.content, campaign: old.campaign).handeOnClick(OnClick.fromJson({'action': 'follow_url', 'url': 'https://example.test'}), context);
+    expect(events.whereType<FollowUrlEvent>(), isEmpty);
+    await tester.pump();
+    await drive(tester, () => requests.length == 2 && shown(tester) != null);
+    await finish(tester);
+  });
+
+  testWidgets('identical initialize retains loaded inline list and impressions', (tester) async {
+    cleanup(tester);
+    await mount(tester);
+    await drive(tester, () => shown(tester) != null);
+    final original = tester.widget<InlineContent>(find.byType(InlineContent).first).content;
+    final count = impressions();
+    await tester.runAsync(() => GravitySDK.instance.initialize(apiKey: 'list', section: 'list', gravityEventCallback: events.add));
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(requests, hasLength(1));
+    expect(tester.widget<InlineContent>(find.byType(InlineContent).first).content, same(original));
+    expect(impressions(), count);
+    await finish(tester);
+  });
+
+  testWidgets('setUser during sibling build safely reloads inline list', (tester) async {
+    cleanup(tester);
+    var change = false;
+    late StateSetter rebuild;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: StatefulBuilder(builder: (_, set) {
+      rebuild = set;
+      return Column(children: [
+        const SizedBox(height: 400, child: GravityInlineListWidget(group: 'A', pageContext: page)),
+        Builder(builder: (_) {
+          if (change) { change = false; GravitySDK.instance.setUser('next-user', 'next-session'); }
+          return const SizedBox.shrink();
+        }),
+      ]);
+    }))));
+    await drive(tester, () => shown(tester) != null);
+    rebuild(() => change = true);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await drive(tester, () => requests.length == 2 && shown(tester) != null);
+    expect(requests.last['user']['custom'], 'next-user');
+    await finish(tester);
+  });
+
+  for (final reset in [false, true]) {
+    testWidgets('loaded inline list reloads identical parameters after ${reset ? 'resetUser' : 'setUser'}', (tester) async {
+      cleanup(tester);
+      await mount(tester);
+      await drive(tester, () => shown(tester) != null);
+      final original = tester.widget<InlineContent>(find.byType(InlineContent).first).content;
+      if (reset) {
+        await tester.runAsync(GravitySDK.instance.resetUser);
+      } else {
+        GravitySDK.instance.setUser('next-user', 'next-session');
+      }
+      await tester.pump();
+      expect(shown(tester), isNull);
+      await drive(tester, () => shown(tester) != null);
+      expect(requests, hasLength(2));
+      expect((requests.last['user'] as Map?)?['custom'], reset ? isNull : 'next-user');
+      expect(identical(tester.widget<InlineContent>(find.byType(InlineContent).first).content, original), isFalse);
+      await finish(tester);
+    });
+  }
   for (final parameter in ['group', 'pageContext']) {
     testWidgets(
       '$parameter change reloads once and resets same-content impressions; equal values do not',
@@ -261,6 +340,7 @@ void main() {
         await tester.pump();
       }
       expect(shown(tester), 'B-0');
+      expect(events.whereType<ContentLoadEvent>().any((event) => event.content.contentId.startsWith('A-')), isFalse);
       final firstState = tester.state(find.byType(InlineContent).first);
       final controller = tester
           .widget<PageView>(find.byType(PageView))

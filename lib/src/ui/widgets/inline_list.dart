@@ -4,6 +4,7 @@ import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/data/error_reporting/error_reporter.dart';
 import 'package:gravity_sdk/src/ui/delivery_methods/inline/inline_content.dart';
 import 'package:gravity_sdk/src/utils/identity_version.dart';
+import 'package:gravity_sdk/src/utils/inline_content_owner.dart';
 import 'package:gravity_sdk/src/utils/inline_content_loader.dart';
 import 'package:gravity_sdk/src/utils/request_value.dart';
 
@@ -43,17 +44,39 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
 
   late Object? _requestValue;
   int _loadRevision = 0;
+  int _identity = IdentityVersion.inlineCurrent;
+  InlineContentOwner? _owner;
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController(keepPage: false);
     _requestValue = _snapshotRequest();
+    IdentityVersion.addListener(_identityChanged);
     _loadContent();
+  }
+
+  void _identityChanged() {
+    if (!mounted || _identity == IdentityVersion.inlineCurrent) return;
+    _identity = IdentityVersion.inlineCurrent;
+    _owner?.invalidate();
+    final revision = ++_loadRevision;
+    Future.microtask(() {
+      if (!mounted || revision != _loadRevision) return;
+      setState(() {
+        items = [];
+        currentPage = 0;
+        isLoading = true;
+        isFailure = false;
+      });
+      _loadContent();
+    });
   }
 
   @override
   void dispose() {
+    _owner?.invalidate();
+    IdentityVersion.removeListener(_identityChanged);
     _loadRevision++;
     _pageController.dispose();
     super.dispose();
@@ -70,6 +93,7 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
     final next = _snapshotRequest();
     if (const DeepCollectionEquality().equals(next, _requestValue)) return;
     _requestValue = next;
+    _owner?.invalidate();
     items = [];
     currentPage = 0;
     isLoading = true;
@@ -79,18 +103,19 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
 
   void _loadContent() async {
     final revision = ++_loadRevision;
-    final identityVersion = IdentityVersion.current;
+    final identityVersion = IdentityVersion.inlineCurrent;
     try {
       final response = await loadInlineContent(
         group: widget.group,
         pageContext: widget.pageContext,
+        isCurrent: () => mounted && revision == _loadRevision,
       );
 
       if (!mounted || revision != _loadRevision) return;
 
       // The user changed while this was loading: the answer is someone
       // else's content. Ask again for the user the app has now.
-      if (identityVersion != IdentityVersion.current) {
+      if (identityVersion != IdentityVersion.inlineCurrent) {
         if (mounted) _loadContent();
         return;
       }
@@ -120,6 +145,8 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
       });
 
       if (!mounted) return;
+      _owner = InlineContentOwner();
+      for (final item in loadedItems) { _owner!.bind(item.content); }
       setState(() {
         currentPage = 0;
         items = loadedItems;
@@ -129,7 +156,7 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
       if (!mounted || revision != _loadRevision) return;
       // The request was made for a user who is gone by now; its failure
       // says nothing about the content of the current one.
-      if (identityVersion != IdentityVersion.current) {
+      if (identityVersion != IdentityVersion.inlineCurrent) {
         if (mounted) _loadContent();
         return;
       }
