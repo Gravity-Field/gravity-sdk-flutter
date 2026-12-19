@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import '../utils/requested_variation.dart';
+import '../data/api/retry_class.dart';
 import 'package:crypto/crypto.dart';
 import 'package:gravity_sdk/src/utils/in_app_presentation_gate.dart';
 
@@ -133,7 +134,23 @@ class GravityRepo {
           if (nextUrlIndex is! int || nextUrlIndex < 0 || nextUrlIndex > urls.length) {
             throw const FormatException('Invalid modal impression progress');
           }
+          final savedCompleted = body['completedUrlIndexes'];
+          if (savedCompleted != null && (savedCompleted is! List ||
+              savedCompleted.any((index) => index is! int || index < 0 || index >= urls.length))) {
+            throw const FormatException('Invalid modal URL completions');
+          }
+          final completed = <int>{
+            if (savedCompleted is List) ...savedCompleted.cast<int>(),
+          };
+          var hasDeliveredUrl = body['hasDeliveredUrl'] == true ||
+              (!body.containsKey('hasDeliveredUrl') && nextUrlIndex > 0);
+          var prefix = nextUrlIndex;
+          Object? rejection;
+          StackTrace? rejectionTrace;
+          Object? retryError;
+          StackTrace? retryTrace;
           for (var index = nextUrlIndex; index < urls.length; index++) {
+            if (index < prefix || completed.contains(index)) continue;
             // Never keep or restore a credential from disk. Recheck before
             // each URL because initialize() can change the key during a send.
             final apiKey = GravitySDK.instance.apiKey;
@@ -143,8 +160,35 @@ class GravityRepo {
             }
             // Shown under another key: it stays queued for that key.
             if (fingerprint != _fingerprint(apiKey)) { throw const OutboxNamespaceChanged(); }
-            await _api.triggerEventUrl(urls[index] as String, deferred: true, apiKey: apiKey);
-            await outbox.recordModalUrlProgress(entry.id, index + 1);
+            try {
+              await _api.triggerEventUrl(urls[index] as String, deferred: true, apiKey: apiKey);
+              hasDeliveredUrl = true;
+            } catch (error, stackTrace) {
+              if (classifyError(error) != RetryClass.permanent) {
+                retryError ??= error;
+                retryTrace ??= stackTrace;
+                continue;
+              }
+              // A rejected URL cannot prevent independent URLs from being sent.
+              rejection ??= error;
+              rejectionTrace ??= stackTrace;
+              ErrorReporter.instance.report(
+                message: ErrorReporter.messageForError(error), level: 'warning',
+                section: 'GravityRepo.modalImpressionUrl', stacktrace: stackTrace.toString(),
+                tags: const {'category': 'tracking'}, cause: error,
+              );
+            }
+            completed.add(index);
+            while (completed.remove(prefix)) { prefix++; }
+            await outbox.recordModalUrlProgress(entry.id, prefix,
+              completedUrlIndexes: completed.toList(), hasDeliveredUrl: hasDeliveredUrl);
+          }
+          if (retryError != null) Error.throwWithStackTrace(retryError, retryTrace!);
+          if (!hasDeliveredUrl) {
+            Error.throwWithStackTrace(
+              rejection ?? const FormatException('All modal impression URLs were permanently rejected'),
+              rejectionTrace ?? StackTrace.current,
+            );
           }
           InAppPresentationGate.instance.acknowledged(
             body['scope'] as String,

@@ -300,15 +300,17 @@ class OutboxDispatcher with WidgetsBindingObserver {
 
   List<OutboxEntry> get snapshot => _store.snapshot();
 
-  /// Checkpoint only confirmed modal URL deliveries. Older records have no
-  /// cursor and start at their first URL; uncertain sends never advance it.
-  Future<void> recordModalUrlProgress(String id, int nextUrlIndex) async {
+  /// Checkpoint confirmed deliveries and permanent rejections independently.
+  /// Older records keep their prefix cursor; uncertain sends stay pending.
+  Future<void> recordModalUrlProgress(String id, int nextUrlIndex, {List<int>? completedUrlIndexes, bool? hasDeliveredUrl}) async {
     final current = _storedEntry(id);
     if (current == null || !current.isModalImpression) return;
     try {
       await _store.replace(current.copyWith(body: {
         ...?current.body,
         'nextUrlIndex': nextUrlIndex,
+        'completedUrlIndexes': ?completedUrlIndexes,
+        'hasDeliveredUrl': ?hasDeliveredUrl,
       }));
     } catch (error, stackTrace) {
       // The accepted URL is already reflected in memory. sync() can retry
