@@ -55,7 +55,7 @@ class _SpyFormSession extends FormSession {
   }
 }
 
-_ReviewCampaign _loadReviewCampaign({String? storeUrlOnFifthStar}) {
+_ReviewCampaign _loadReviewCampaign({String? storeUrlOnFifthStar, bool emptyThankYou = false}) {
   final decoded =
       jsonDecode(
             File('test/fixtures/in_app_review_payload.json').readAsStringSync(),
@@ -83,6 +83,18 @@ _ReviewCampaign _loadReviewCampaign({String? storeUrlOnFifthStar}) {
                 },
               ],
             };
+          }
+        }
+      }
+    }
+  }
+
+  if (emptyThankYou) {
+    for (final campaign in decoded['data'] as List) {
+      for (final variation in campaign['payload'] as List) {
+        for (final content in variation['contents'] as List) {
+          if (content['step'] == 2) {
+            content['variables']['elements'] = [{'type': 'unknown'}];
           }
         }
       }
@@ -166,6 +178,21 @@ void main() {
     GravityRepo.eventOverride = null;
     GravityRepo.triggerEventUrlsObserver = null;
     GravitySDK.instance.gravityEventCallback = null;
+  });
+
+  testWidgets('submit keeps editable form when destination is unrenderable', (tester) async {
+    final review = _loadReviewCampaign(emptyThankYou: true);
+    final session = _SpyFormSession();
+    final customEvents = <CustomEvent>[];
+    _captureCustomEvents(customEvents);
+    await _showReviewBottomSheet(tester: tester, review: review, session: session);
+    final previousStep = session.presentedStepVersion;
+    await tester.tap(find.byIcon(Icons.star).at(4));
+    await tester.pumpAndSettle();
+    expect(customEvents, hasLength(1));
+    expect(find.byIcon(Icons.star), findsNWidgets(5));
+    expect(session.presentedStepVersion, previousStep);
+    expect(session.isFinished, isFalse);
   });
 
   testWidgets(

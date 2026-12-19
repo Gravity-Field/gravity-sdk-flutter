@@ -107,7 +107,7 @@ void main() {
         final id = (body['data'] as List).single['campaignId'] as String? ?? 'high';
         chosen.add(id);
         if (id == 'high') onHigh?.call();
-        final empty = (id == 'high' && !['elements', 'inline', 'tooltip'].contains(highMode)) || allEmpty;
+        final empty = (id == 'high' && !['elements', 'inline', 'tooltip', 'unknown-elements', 'products-no-slots', 'products-no-builder', 'unknown-method', 'snackbar'].contains(highMode)) || allEmpty;
         request.response.write(
           jsonEncode({
             'user': {'uid': 'uid-$serial', 'ses': 'ses-$serial'},
@@ -137,10 +137,15 @@ void main() {
                     'contents': [
                       {
                         'contentId': id,
-                        'deliveryMethod': id == 'high' && ['json', 'inline', 'tooltip'].contains(highMode)
+                        'deliveryMethod': id == 'high' && ['json', 'inline', 'tooltip', 'unknown-method', 'snackbar'].contains(highMode)
                             ? highMode
                             : 'modal',
                         'contentType': 'native',
+                        if (id == 'high' && highMode.startsWith('products-'))
+                          'products': {'strategyId': 's', 'fallback': false, 'slots': [
+                            if (highMode == 'products-no-builder')
+                              {'item': {'id': 'p'}, 'fallback': false, 'strId': 1},
+                          ]},
                         'variables': {
                           'onLoad': {'action': 'load'},
                           'frameUI': {
@@ -157,7 +162,9 @@ void main() {
                                 ? []
                                 : [
                                     {
-                                      'type': 'text',
+                                      'type': id == 'high' && highMode == 'unknown-elements'
+                                          ? 'future-element'
+                                          : id == 'high' && highMode.startsWith('products-') ? 'products-container' : 'text',
                                       'text': id == 'high'
                                           ? 'High content'
                                           : 'Low content',
@@ -373,6 +380,27 @@ void main() {
       Navigator.of(context).pop();
       await tester.pumpAndSettle();
     });
+    for (final mode in ['unknown-elements', 'products-no-slots', 'products-no-builder', 'unknown-method', 'snackbar']) {
+      testWidgets('automatic event=$event skips unrenderable $mode before delay', (tester) async {
+        highMode = mode;
+        final loaded = <String>[];
+        sdk.gravityEventCallback = (event) {
+          if (event is ContentLoadEvent) loaded.add(event.content.contentId);
+        };
+        addTearDown(() => sdk.gravityEventCallback = null);
+        final context = await host(tester);
+        final watch = Stopwatch()..start();
+        await tester.runAsync(() => show(context, event));
+        expect(chosen, ['high', 'low']);
+        expect(watch.elapsedMilliseconds, lessThan(800));
+        expect(loaded, ['high', 'low']);
+        expect(impressions, isNot(contains('/impression/high')));
+        await tester.pumpAndSettle();
+        expect(find.text('Low content'), findsOneWidget);
+        Navigator.of(context).pop();
+        await tester.pumpAndSettle();
+      });
+    }
     for (final method in ['inline', 'tooltip']) {
       testWidgets('automatic event=$event skips $method without delay or load', (tester) async {
         highMode = method;

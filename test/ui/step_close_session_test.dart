@@ -23,7 +23,7 @@ void main() {
     GravitySDK.instance.gravityEventCallback = null;
   });
   for (final method in ['modal', 'bottom_sheet', 'full_screen']) {
-    for (final mode in ['missing', 'transition', 'history']) {
+    for (final mode in ['missing', 'transition', 'history', 'unrenderable', 'inline']) {
       testWidgets(
         '$method close $mode preserves session until terminal dismissal',
         (tester) async {
@@ -35,6 +35,12 @@ void main() {
             return const CampaignIdsResponse(user: User());
           };
           final raw = formStepCampaign(method, 'modal');
+          if (mode == 'inline') {
+            raw['payload'][0]['contents'][1]['deliveryMethod'] = 'inline';
+          }
+        if (mode == 'unrenderable') {
+          raw['payload'][0]['contents'][1]['variables']['elements'] = [{'type': 'unknown'}];
+        }
           raw['payload'][0]['contents'][0]['variables']['frameUI']['close'] = {
             if (mode != 'history')
               'onClick': {
@@ -83,6 +89,7 @@ void main() {
             final next = tester.widget<GravityElementsColumn>(
               find.byType(GravityElementsColumn),
             );
+          if (mode == 'unrenderable' || mode == 'inline') expect(next.content.contentId, 'source');
             await SubmitExecutor().execute(
               onClick: OnClick.fromJson({
                 'action': 'submit_form',

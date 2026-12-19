@@ -114,13 +114,13 @@ void main() {
       expect(find.text('target'), findsNothing);
     });
 
-    testWidgets('$method without variables opens and closes', (tester) async {
+    testWidgets('$method without variables is skipped without closing host', (tester) async {
       final host = await show(tester, method, null);
 
       expect(tester.takeException(), isNull);
       expect(errorReports(), isEmpty);
 
-      Navigator.of(host, rootNavigator: true).pop();
+      expect(Navigator.of(host, rootNavigator: true).canPop(), isFalse);
       await tester.pumpAndSettle();
       expect(find.text('host'), findsOneWidget);
     });

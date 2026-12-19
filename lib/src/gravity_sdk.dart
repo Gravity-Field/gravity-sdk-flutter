@@ -3,6 +3,7 @@ import 'utils/in_app_presentation_gate.dart';
 import 'utils/modal_impression.dart';
 import 'utils/in_app_dismissal.dart';
 import 'utils/in_app_route.dart';
+import 'utils/content_renderability.dart';
 import 'package:flutter/material.dart' hide Action;
 import 'package:gravity_sdk/src/models/internal/delivery_type.dart';
 import 'package:gravity_sdk/src/models/internal/template_system_name.dart';
@@ -639,6 +640,7 @@ class GravitySDK {
         campaign.payload.firstOrNull?.contents ?? const [],
       );
       if (content == null) return;
+      if (!isContentRenderable(content, hasProductBuilder: productWidgetBuilder != null)) return;
       final tooltipResponse = content.deliveryMethod == DeliveryMethod.tooltip;
       if ((!ticket.isSameUser || !tooltipResponse) &&
           _skipIfNoLongerRelevant(
@@ -1340,20 +1342,8 @@ class GravitySDK {
           if (!canSkipEmpty()) return null;
           continue;
         }
-        final drawsBackground =
-            content.variables.frameUI?.container.style?.backgroundImage !=
-                null &&
-            const [
-              DeliveryMethod.modal,
-              DeliveryMethod.bottomSheet,
-              DeliveryMethod.fullScreen,
-              DeliveryMethod.inline,
-              DeliveryMethod.tooltip,
-            ].contains(content.deliveryMethod);
         if (requireRenderableElements &&
-            (content.variables.elements?.isEmpty ?? true) &&
-            !drawsBackground &&
-            content.deliveryMethod != DeliveryMethod.json) {
+            !isContentRenderable(content, hasProductBuilder: productWidgetBuilder != null)) {
           if (!canSkipEmpty()) return null;
           continue;
         }
@@ -1455,19 +1445,8 @@ class GravitySDK {
       return;
     }
 
-    final matches = <CampaignContent>[];
-    if (onClick.step != null) {
-      for (final variation in campaign.payload) {
-        for (final content in variation.contents) {
-          if (content.step == onClick.step) matches.add(content);
-        }
-      }
-    }
-
-    if (matches.isEmpty) {
-      talker.warning(
-        'open_step: step ${onClick.step} not found in campaign contents',
-      );
+    void unavailableStep(String warning) {
+      talker.warning(warning);
       // A submit effect retains its editable form when no destination exists.
       if (!formEffect && onClick.closeOnClick) {
         switch (currentContent.deliveryMethod) {
@@ -1479,6 +1458,21 @@ class GravitySDK {
             _dismissCurrentInApp(context, currentContent);
         }
       }
+    }
+
+    final matches = <CampaignContent>[];
+    if (onClick.step != null) {
+      for (final variation in campaign.payload) {
+        for (final content in variation.contents) {
+          if (content.step == onClick.step) matches.add(content);
+        }
+      }
+    }
+
+    if (matches.isEmpty) {
+      unavailableStep(
+        'open_step: step ${onClick.step} not found in campaign contents',
+      );
       return;
     }
 
@@ -1491,7 +1485,7 @@ class GravitySDK {
     final stepContent = matches.first;
 
     if (stepContent.deliveryMethod == DeliveryMethod.tooltip) {
-      talker.warning(
+      unavailableStep(
         'open_step: tooltip step ${onClick.step} is not supported (no anchor selector)',
       );
       return;
@@ -1516,6 +1510,16 @@ class GravitySDK {
         );
         return;
       }
+    }
+    if ((stepContent.deliveryMethod == DeliveryMethod.inline &&
+            currentContent.deliveryMethod != DeliveryMethod.inline) ||
+        !isContentRenderable(stepContent,
+            hasProductBuilder: productWidgetBuilder != null)) {
+      unavailableStep(
+        'open_step: step ${onClick.step} (${stepContent.deliveryMethod.name}) '
+        'cannot be shown',
+      );
+      return;
     }
 
     final presentationContext = Navigator.of(context).context;
@@ -1586,6 +1590,11 @@ class GravitySDK {
   }) {
     try {
       impression?.endStepTransition();
+      if (!isContentRenderable(content,
+        hasProductBuilder: productWidgetBuilder != null)) {
+        impression?.closed();
+        return;
+      }
       if (!context.mounted) {
         impression?.closed();
         return;
