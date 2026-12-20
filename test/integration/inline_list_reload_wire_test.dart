@@ -40,6 +40,7 @@ void main() {
     WidgetTester tester, {
     String group = 'A',
     PageContext context = page,
+    List<RtRule>? rules,
   }) => tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -47,10 +48,27 @@ void main() {
           key: const ValueKey('list'),
           group: group,
           pageContext: context,
+          rules: rules,
         ),
       ),
     ),
   );
+  List<RtRule> rules(String value) => [
+    RtRule(
+      type: 'test',
+      slots: const [1],
+      conditions: [
+        RtRuleCondition(
+          field: 'segment',
+          arguments: [
+            RtRuleArgument(action: 'eq', value: [value]),
+          ],
+        ),
+      ],
+    ),
+  ];
+  Map<String, dynamic> sentItem(int request) =>
+      (requests[request]['data'] as List).single as Map<String, dynamic>;
   int impressions() => events.whereType<ContentImpressionEvent>().length;
   String? shown(WidgetTester tester) =>
       find.byType(InlineContent).evaluate().isEmpty
@@ -319,6 +337,75 @@ void main() {
       },
     );
   }
+  testWidgets('null rules are omitted and equal rules do not reload', (tester) async {
+    cleanup(tester);
+    await mount(tester);
+    await drive(tester, () => shown(tester) != null);
+    expect(sentItem(0).containsKey('rules'), isFalse);
+    await mount(tester, rules: rules('A'));
+    expect(shown(tester), isNull);
+    await drive(tester, () => shown(tester) != null);
+    expect(sentItem(1)['rules'], jsonDecode(jsonEncode(rules('A'))));
+    await mount(tester, rules: rules('A'));
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+    }
+    expect(shown(tester), isNotNull);
+    expect(requests, hasLength(2));
+    await finish(tester);
+  });
+  testWidgets('changed rules reload the list from the first page', (tester) async {
+    cleanup(tester);
+    await mount(tester, rules: rules('A'));
+    await drive(tester, () => shown(tester) != null);
+    tester.widget<PageView>(find.byType(PageView)).controller!.jumpToPage(2);
+    await tester.pumpAndSettle();
+    expect(shown(tester), 'A-2');
+    await mount(tester, rules: rules('B'));
+    expect(shown(tester), isNull);
+    await drive(tester, () => shown(tester) != null);
+    expect(shown(tester), 'A-0');
+    expect(requests, hasLength(2));
+    expect(sentItem(1)['rules'], jsonDecode(jsonEncode(rules('B'))));
+    await finish(tester);
+  });
+  testWidgets('late answer for old rules is never shown', (tester) async {
+    cleanup(tester);
+    final pending = Completer<void>();
+    hold = pending;
+    addTearDown(() {
+      if (!pending.isCompleted) pending.complete();
+    });
+    await mount(tester, rules: rules('A'));
+    await drive(tester, () => requests.length == 1);
+    await mount(tester, rules: rules('B'));
+    await drive(tester, () => shown(tester) != null);
+    final content = tester.widget<InlineContent>(find.byType(InlineContent).first).content;
+    final loads = events.whereType<ContentLoadEvent>().length;
+    pending.complete();
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+    }
+    expect(tester.widget<InlineContent>(find.byType(InlineContent).first).content, same(content));
+    expect(events.whereType<ContentLoadEvent>(), hasLength(loads));
+    expect(requests, hasLength(2));
+    await finish(tester);
+  });
+  testWidgets('reload after a user change sends the current rules', (tester) async {
+    cleanup(tester);
+    await mount(tester, rules: rules('A'));
+    await drive(tester, () => shown(tester) != null);
+    await mount(tester, rules: rules('B'));
+    await drive(tester, () => shown(tester) != null);
+    GravitySDK.instance.setUser('next-user', 'next-session');
+    await tester.pump();
+    await drive(tester, () => requests.length == 3 && shown(tester) != null);
+    expect(requests.last['user']['custom'], 'next-user');
+    expect(sentItem(2)['rules'], jsonDecode(jsonEncode(rules('B'))));
+    await finish(tester);
+  });
   testWidgets(
     'late old load cannot replace new group; paging back retains loaded-card ledger',
     (tester) async {

@@ -17,6 +17,7 @@ class GravityInlineListWidget extends StatefulWidget {
   final bool showIndicator;
   final Color? indicatorActiveColor;
   final Color? indicatorInactiveColor;
+  final List<RtRule>? rules;
 
   const GravityInlineListWidget({
     super.key,
@@ -28,6 +29,7 @@ class GravityInlineListWidget extends StatefulWidget {
     this.showIndicator = true,
     this.indicatorActiveColor,
     this.indicatorInactiveColor,
+    this.rules,
   });
 
   @override
@@ -84,6 +86,7 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
 
   Object? _snapshotRequest() => snapshotRequestValue({
     'group': widget.group,
+    'rules': widget.rules,
     'pageContext': widget.pageContext,
   });
 
@@ -108,6 +111,7 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
       final response = await loadInlineContent(
         group: widget.group,
         pageContext: widget.pageContext,
+        rules: widget.rules,
         isCurrent: () => mounted && revision == _loadRevision,
       );
 
