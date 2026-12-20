@@ -55,6 +55,7 @@ Style _$StyleFromJson(Map<String, dynamic> json) => Style(
       ? null
       : RatingStyle.fromJson(json['rating'] as Map<String, dynamic>),
   rowSpacing: ParseUtils.finiteDimension(json['rowSpacing']),
+  weight: ParseUtils.parseDimension(json['weight']),
 );
 
 const _$GravityContentAlignmentEnumMap = {

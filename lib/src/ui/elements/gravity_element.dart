@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart' hide Element, Action;
 import 'package:gravity_sdk/src/forms/form_session.dart';
 import 'package:gravity_sdk/src/models/actions/on_click.dart';
@@ -8,6 +10,7 @@ import '../../models/internal/element.dart';
 import '../../models/internal/item_card.dart';
 import '../../models/internal/products.dart';
 import '../../models/internal/style.dart';
+import '../widgets/spacer_column.dart';
 import 'gravity_button.dart';
 import 'gravity_image.dart';
 import 'gravity_items_container.dart';
@@ -64,9 +67,7 @@ class GravityElement {
           onClickCallback: onClickCallback,
         );
       case ElementType.spacer:
-        // Content scrolls, so there is no free height to fill; a flexible child
-        // in such a column fails a debug assertion.
-        return const SizedBox.shrink();
+        return GravitySpacer(weight: math.max(0, element.style?.weight ?? 1));
 
       case ElementType.productsContainer:
         if (products == null) return SizedBox.shrink();

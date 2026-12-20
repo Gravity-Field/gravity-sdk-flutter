@@ -15,6 +15,7 @@ import '../../models/internal/delivery_type.dart';
 import '../../models/internal/item_card.dart';
 import '../../models/internal/products.dart';
 import '../elements/gravity_element.dart';
+import 'spacer_column.dart';
 
 class GravityElementsColumn extends StatelessWidget {
   const GravityElementsColumn({
@@ -74,36 +75,47 @@ class GravityElementsColumn extends StatelessWidget {
         .toList();
     final visibleElements = formSession == null ? renderedElements : formSession.visibleElements(renderedElements);
 
-    return Column(
+    final children = renderedElements.map((element) {
+      final condition = element.visibleWhen;
+      if (formSession == null || condition == null) {
+        return _elementWidget(element, visibleElements);
+      }
+      final visible = evaluateCondition(condition, formSession.stateView);
+      // Buttons come in complementary visibleWhen pairs («Не сейчас» /
+      // «Отправить») and must swap in place instantly — a size animation
+      // makes the incoming button crawl in from below the outgoing one.
+      // A spacer works only as a direct child of the column.
+      if (element.type == ElementType.button || element.type == ElementType.spacer) {
+        return visible ? _elementWidget(element, visibleElements) : const SizedBox.shrink();
+      }
+      // Other conditional elements keep a stable slot in the column and
+      // animate between content and a collapsed placeholder, so
+      // state-driven appearance is smooth rather than an instant jump.
+      return AnimatedSwitcher(
+        duration: visibilityAnimationDuration,
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: VisibilitySizeTransition(sizeFactor: animation, child: child),
+        ),
+        child: visible ? _elementWidget(element, visibleElements) : const SizedBox.shrink(),
+      );
+    }).toList();
+
+    if (!renderedElements.any((element) => element.type == ElementType.spacer)) {
+      return Column(
+        crossAxisAlignment: crossAxisAlignment,
+        mainAxisAlignment: mainAxisAlignment,
+        mainAxisSize: mainAxisSize,
+        children: children,
+      );
+    }
+    return SpacerColumn(
       crossAxisAlignment: crossAxisAlignment,
       mainAxisAlignment: mainAxisAlignment,
       mainAxisSize: mainAxisSize,
-      children: renderedElements.map((element) {
-        final condition = element.visibleWhen;
-        if (formSession == null || condition == null) {
-          return _elementWidget(element, visibleElements);
-        }
-        final visible = evaluateCondition(condition, formSession.stateView);
-        // Buttons come in complementary visibleWhen pairs («Не сейчас» /
-        // «Отправить») and must swap in place instantly — a size animation
-        // makes the incoming button crawl in from below the outgoing one.
-        if (element.type == ElementType.button) {
-          return visible ? _elementWidget(element, visibleElements) : const SizedBox.shrink();
-        }
-        // Other conditional elements keep a stable slot in the column and
-        // animate between content and a collapsed placeholder, so
-        // state-driven appearance is smooth rather than an instant jump.
-        return AnimatedSwitcher(
-          duration: visibilityAnimationDuration,
-          switchInCurve: Curves.easeOut,
-          switchOutCurve: Curves.easeIn,
-          transitionBuilder: (child, animation) => FadeTransition(
-            opacity: animation,
-            child: VisibilitySizeTransition(sizeFactor: animation, child: child),
-          ),
-          child: visible ? _elementWidget(element, visibleElements) : const SizedBox.shrink(),
-        );
-      }).toList(),
+      children: children,
     );
   }
 

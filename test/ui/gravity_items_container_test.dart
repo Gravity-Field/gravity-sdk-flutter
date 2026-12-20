@@ -170,6 +170,40 @@ void main() {
     expect(tester.getRect(find.text('Name 1')).bottom, 80);
   });
 
+  testWidgets('a card with a spacer clips content taller than the card', (tester) async {
+    await _pump(
+      tester,
+      items: [_item('1')],
+      cardStyle: {
+        'size': {'width': 100, 'height': 10},
+      },
+      children: [
+        _text('name'),
+        {'type': 'spacer'},
+        _text('name'),
+      ],
+    );
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byType(ClipRRect)), const Size(100, 10));
+  });
+
+  testWidgets('a spacer without weight keeps the vertical alignment of the card', (tester) async {
+    await _pump(
+      tester,
+      items: [_item('1')],
+      cardStyle: {..._cardStyle, 'verticalAlignment': 'end'},
+      children: [
+        _text('name'),
+        {
+          'type': 'spacer',
+          'style': {'weight': 0},
+        },
+      ],
+    );
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(find.text('Name 1')).bottom, 80);
+  });
+
   testWidgets('taps carry the id of the tapped item', (tester) async {
     final clicks = <OnClick>[];
     await _pump(

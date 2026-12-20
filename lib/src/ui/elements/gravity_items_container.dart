@@ -9,6 +9,7 @@ import '../../models/internal/campaign_content.dart';
 import '../../models/internal/element.dart';
 import '../../models/internal/item_card.dart';
 import '../../models/internal/style.dart';
+import '../widgets/spacer_column.dart';
 import 'gravity_element.dart';
 
 /// A horizontal row with one card per content item.
@@ -103,7 +104,11 @@ class _GravityItemCard extends StatelessWidget {
     final onClick = container?.onClick;
     final elements = itemCard.template.elements;
 
-    Widget body = Column(
+    final hasSpacer = elements.any(
+      (element) => element.type == ElementType.spacer && (element.style?.weight ?? 1) > 0,
+    );
+    final freeHeight = _cardSize(itemCard).height - (padding?.top ?? 0) - (padding?.bottom ?? 0);
+    final column = SpacerColumn(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: style?.contentAlignment?.toCrossAxisAlignment() ?? CrossAxisAlignment.center,
       children: [
@@ -120,14 +125,14 @@ class _GravityItemCard extends StatelessWidget {
             ).getWidget(),
       ],
     );
-    // Content taller than the card is clipped. A spacer needs the card's
-    // bounded height, which a scroll view would take away.
-    if (!elements.any((element) => element.type == ElementType.spacer)) {
-      body = SingleChildScrollView(
-        physics: const NeverScrollableScrollPhysics(),
-        child: body,
-      );
-    }
+    // Content taller than the card is clipped.
+    final body = SingleChildScrollView(
+      physics: const NeverScrollableScrollPhysics(),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: hasSpacer ? math.max(0, freeHeight) : 0),
+        child: column,
+      ),
+    );
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,

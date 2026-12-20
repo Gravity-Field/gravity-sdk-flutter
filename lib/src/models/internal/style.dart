@@ -41,6 +41,10 @@ class Style {
   @JsonKey(fromJson: ParseUtils.finiteDimension)
   final double? rowSpacing;
 
+  /// The share of free height a spacer takes; none when zero or less.
+  @JsonKey(fromJson: ParseUtils.parseDimension)
+  final double? weight;
+
   Style({
     this.backgroundColor,
     this.backgroundImage,
@@ -64,6 +68,7 @@ class Style {
     this.productContainerType,
     this.rating,
     this.rowSpacing,
+    this.weight,
   });
 
   factory Style.fromJson(Map<String, dynamic> json) {
