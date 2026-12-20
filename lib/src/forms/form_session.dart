@@ -18,7 +18,7 @@ class FormSession extends ChangeNotifier {
   FormSession({required this.pageContext, required this.hasFormElements});
 
   final PageContext pageContext;
-  final bool hasFormElements;
+  bool hasFormElements;
 
   final Map<String, Object?> _state = {};
   var _isFinished = false;
@@ -36,6 +36,7 @@ class FormSession extends ChangeNotifier {
   void presentStep(CampaignContent content) {
     _presentedStepVersion++;
     _currentStepHasFormElements = contentHasFormElements(content);
+    if (_currentStepHasFormElements) hasFormElements = true;
     if (_currentStepHasFormElements) _acceptedSubmit = false;
   }
 
@@ -110,7 +111,9 @@ class FormSession extends ChangeNotifier {
 
   List<Element> visibleElements(List<Element> elements) => elements
       .where(
-        (element) => element.visibleWhen == null || evaluateCondition(element.visibleWhen!, stateView),
+        (element) =>
+            element.visibleWhen == null ||
+            evaluateCondition(element.visibleWhen!, stateView),
       )
       .toList();
 }

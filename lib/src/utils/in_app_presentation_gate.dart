@@ -152,6 +152,7 @@ class InAppPresentationGate {
   }
 
   void visible(PresentationReservation reservation) {
+    _held.remove(reservation);
     reservation.expiresAt = _now().add(protectionTimeout);
     _visible.add(reservation);
   }

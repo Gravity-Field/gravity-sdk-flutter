@@ -122,7 +122,7 @@ void main() {
     await t.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (x) { context = x; return const Text('host'); }))));
     sdk.openStep(context: context, onClick: OnClick(action: Action.openStep, step: 1), currentContent: cs[0], campaign: campaign);
     await t.pumpAndSettle();await settle(t, 100);
-    sdk.openStep(context: t.element(find.text('one')), onClick: OnClick(action: Action.openStep, step: 2), currentContent: cs[1], campaign: campaign);
+    sdk.openStep(context: t.element(find.text('one')), onClick: OnClick(action: Action.openStep, step: 2, closeOnClick: false), currentContent: cs[1], campaign: campaign);
     await t.pumpAndSettle();expect(find.text('one'), findsOneWidget);expect(find.text('two'), findsNothing);
     bool? dismissed;unawaited(sdk.dismissInApp('one').then((value) => dismissed = value));await t.pumpAndSettle();
     expect(dismissed, isTrue);expect(closes, 1);expect(find.text('one'), findsNothing);await clean(t);

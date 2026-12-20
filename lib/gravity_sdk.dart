@@ -1,4 +1,4 @@
-export 'src/gravity_sdk.dart';
+export 'src/gravity_sdk.dart' hide PreparedInAppSteps;
 export 'src/models/actions/action.dart';
 export 'src/models/external/content_settings.dart';
 export 'src/models/external/log_level.dart';
@@ -35,3 +35,6 @@ export 'src/models/external/rt_rule_argument.dart';
 export 'src/models/external/user.dart';
 export 'src/models/internal/tooltip_config.dart';
 export 'src/ui/anchor/gravity_anchor.dart';
+
+export 'src/models/external/in_app_preparation.dart';
+export 'src/models/external/campaign_content_products.dart';

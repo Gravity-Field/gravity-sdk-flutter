@@ -1,0 +1,284 @@
+{
+  "schemaVersion": 1,
+  "clock": "virtual milliseconds; equal-time signals processed in listed order",
+  "vectors": [
+    {
+      "input": {
+        "content": {
+          "contentId": "c",
+          "placeholderId": "p",
+          "deliveryMethod": "bottom_sheet",
+          "contentType": "products",
+          "step": null,
+          "variables": {
+            "unknown": {
+              "keep": true
+            },
+            "elements": []
+          },
+          "items": [
+            {
+              "id": "004",
+              "values": {
+                "title": "Four"
+              }
+            }
+          ],
+          "custom": {
+            "x": 1
+          },
+          "events": [
+            {
+              "type": "custom_action",
+              "urls": [
+                "https://example.test/c"
+              ]
+            }
+          ],
+          "products": {
+            "strategyId": "s",
+            "fallback": false,
+            "name": "N",
+            "pageNumber": 1,
+            "countPages": 2,
+            "slots": [
+              {
+                "slotId": "0",
+                "item": {
+                  "sku": "A"
+                },
+                "fallback": false,
+                "strId": 5,
+                "events": [
+                  {
+                    "type": "click",
+                    "urls": [
+                      "https://example.test/A"
+                    ]
+                  }
+                ]
+              },
+              {
+                "slotId": "1",
+                "item": {
+                  "sku": "B"
+                },
+                "fallback": false,
+                "strId": 5,
+                "events": [
+                  {
+                    "type": "click",
+                    "urls": [
+                      "https://example.test/B"
+                    ]
+                  }
+                ]
+              },
+              {
+                "slotId": "2",
+                "item": {
+                  "sku": "C"
+                },
+                "fallback": false,
+                "strId": 5,
+                "events": [
+                  {
+                    "type": "click",
+                    "urls": [
+                      "https://example.test/C"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "keepSkus": [
+          "A",
+          "C"
+        ]
+      },
+      "expectedOutcome": {
+        "result": {
+          "contentId": "c",
+          "placeholderId": "p",
+          "deliveryMethod": "bottom_sheet",
+          "contentType": "products",
+          "step": null,
+          "variables": {
+            "unknown": {
+              "keep": true
+            },
+            "elements": []
+          },
+          "items": [
+            {
+              "id": "004",
+              "values": {
+                "title": "Four"
+              }
+            }
+          ],
+          "custom": {
+            "x": 1
+          },
+          "events": [
+            {
+              "type": "custom_action",
+              "urls": [
+                "https://example.test/c"
+              ]
+            }
+          ],
+          "products": {
+            "strategyId": "s",
+            "fallback": false,
+            "name": "N",
+            "pageNumber": 1,
+            "countPages": 2,
+            "slots": [
+              {
+                "slotId": "0",
+                "item": {
+                  "sku": "A"
+                },
+                "fallback": false,
+                "strId": 5,
+                "events": [
+                  {
+                    "type": "click",
+                    "urls": [
+                      "https://example.test/A"
+                    ]
+                  }
+                ]
+              },
+              {
+                "slotId": "2",
+                "item": {
+                  "sku": "C"
+                },
+                "fallback": false,
+                "strId": 5,
+                "events": [
+                  {
+                    "type": "click",
+                    "urls": [
+                      "https://example.test/C"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "originalUnchanged": true
+      },
+      "id": "PREPARATION-010",
+      "scenarioIds": [
+        "D-016"
+      ]
+    },
+    {
+      "input": {
+        "content": {
+          "contentId": "c",
+          "placeholderId": "p",
+          "deliveryMethod": "bottom_sheet",
+          "contentType": "products",
+          "step": null,
+          "variables": {
+            "unknown": {
+              "keep": true
+            },
+            "elements": []
+          },
+          "items": [
+            {
+              "id": "004",
+              "values": {
+                "title": "Four"
+              }
+            }
+          ],
+          "custom": {
+            "x": 1
+          },
+          "events": [
+            {
+              "type": "custom_action",
+              "urls": [
+                "https://example.test/c"
+              ]
+            }
+          ],
+          "products": {
+            "strategyId": "s",
+            "fallback": false,
+            "name": "N",
+            "pageNumber": 1,
+            "countPages": 2,
+            "slots": [
+              {
+                "slotId": "0",
+                "item": {
+                  "sku": "A"
+                },
+                "fallback": false,
+                "strId": 5,
+                "events": [
+                  {
+                    "type": "click",
+                    "urls": [
+                      "https://example.test/A"
+                    ]
+                  }
+                ]
+              },
+              {
+                "slotId": "1",
+                "item": {
+                  "sku": "B"
+                },
+                "fallback": false,
+                "strId": 5,
+                "events": [
+                  {
+                    "type": "click",
+                    "urls": [
+                      "https://example.test/B"
+                    ]
+                  }
+                ]
+              },
+              {
+                "slotId": "2",
+                "item": {
+                  "sku": "C"
+                },
+                "fallback": false,
+                "strId": 5,
+                "events": [
+                  {
+                    "type": "click",
+                    "urls": [
+                      "https://example.test/C"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "keepSkus": []
+      },
+      "expectedOutcome": {
+        "result": null
+      },
+      "id": "PREPARATION-011",
+      "scenarioIds": [
+        "D-015"
+      ]
+    }
+  ]
+}

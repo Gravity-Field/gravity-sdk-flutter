@@ -1,3 +1,4 @@
+import '../ui/delivery_methods/tooltip/tooltip_content.dart';
 import '../models/internal/campaign_content.dart';
 import '../models/internal/delivery_type.dart';
 import '../models/internal/element.dart';
@@ -11,8 +12,12 @@ bool isContentRenderable(
   final method = content.deliveryMethod;
   if (method == DeliveryMethod.json) return true;
   if (method == DeliveryMethod.unknown) return false;
+  if (method == DeliveryMethod.tooltip) {
+    return TooltipContent.renderableElements(content).isNotEmpty;
+  }
   if (method == DeliveryMethod.snackBar &&
-      (content.templateSystemName == null ||
+      (content.variables.frameUI == null ||
+          content.templateSystemName == null ||
           content.templateSystemName == TemplateSystemName.unknown)) {
     return false;
   }

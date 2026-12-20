@@ -162,7 +162,7 @@ void snackbarHandoverCases({
       await t.pumpAndSettle();
       sdk.openStep(
         context: t.element(find.text('source')),
-        onClick: OnClick(action: Action.openStep, step: 2),
+        onClick: OnClick(action: Action.openStep, step: 2, closeOnClick: false),
         currentContent: contents[1],
         campaign: campaign,
       );

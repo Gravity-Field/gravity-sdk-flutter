@@ -1,3 +1,4 @@
+import '../utils/campaign_content_binding.dart';
 import 'dart:async';
 
 import 'package:collection/collection.dart';
@@ -63,7 +64,9 @@ class SubmitExecutor {
 
       final variation = campaign.payload.firstWhereOrNull(
         (variation) => variation.contents.any(
-          (candidate) => identical(candidate, content) || candidate.contentId == content.contentId,
+          (candidate) =>
+              identical(candidate, presentationContentOf(content)) ||
+              candidate.contentId == presentationContentOf(content).contentId,
         ),
       );
       final props = <String, String>{
@@ -96,20 +99,23 @@ class SubmitExecutor {
             (route) => route.when != null && evaluateCondition(route.when!, snapshot),
           ) ??
           defaultRoute;
-      final accepted = _runEffects(
+      final effectsResult = _runEffects(
         route.effects,
         content: content,
         campaign: campaign,
         session: session,
         context: context,
       );
+      final accepted = effectsResult is Future<bool>
+          ? await effectsResult
+          : effectsResult;
       if (accepted) session.acceptSubmit();
     } finally {
       session.endSubmit();
     }
   }
 
-  bool _runEffects(
+  FutureOr<bool> _runEffects(
     List<FormEffect> effects, {
     required CampaignContent content,
     required Campaign campaign,
@@ -144,7 +150,7 @@ class SubmitExecutor {
         case FormEffectType.openStep:
           terminal = false;
           final previousStep = session.presentedStepVersion;
-          GravitySDK.instance.openStep(
+          final pending = GravitySDK.instance.openPreparedStep(
             context: context,
             onClick: OnClick(action: Action.openStep, step: effect.step),
             currentContent: content,
@@ -152,6 +158,12 @@ class SubmitExecutor {
             session: session,
             formEffect: true,
           );
+          if (pending != null) {
+            return pending.then((_) async {
+              final transitioned = session.presentedStepVersion != previousStep;
+              return accepted && transitioned;
+            });
+          }
           if (session.presentedStepVersion == previousStep) accepted = false;
       }
       if (terminal && index < effects.length - 1) {

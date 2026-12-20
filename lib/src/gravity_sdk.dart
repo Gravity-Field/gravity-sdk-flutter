@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart' show internal;
 import 'package:collection/collection.dart' show mergeSort;
 import 'utils/in_app_presentation_gate.dart';
 import 'utils/modal_impression.dart';
@@ -21,6 +23,7 @@ import 'models/external/log_level.dart';
 import 'models/external/rt_rule.dart';
 import 'models/actions/on_click.dart';
 import 'models/external/campaign.dart';
+import 'models/external/in_app_preparation.dart';
 import 'models/external/content_engagement.dart';
 import 'models/external/content_settings.dart';
 import 'models/external/notification_permission_status.dart';
@@ -46,6 +49,7 @@ import 'utils/identity_version.dart';
 import 'utils/logger.dart';
 import 'utils/step_resolver.dart';
 import 'utils/snackbar_duration.dart';
+import 'utils/campaign_content_binding.dart';
 
 typedef GravityEventCallback = void Function(TrackingEvent event);
 
@@ -114,7 +118,127 @@ class GravitySDK {
   bool _isPresentationLocked = false;
   void Function(bool locked)? _presentationLockListener;
 
-  GravitySDK._();
+  InAppPreparation? _inAppPreparation;
+  bool Function()? _preparing;
+
+  GravitySDK._() {
+    IdentityVersion.addListener(() => _preparing = null);
+  }
+
+  bool _isInApp(CampaignContent content) => const [
+    DeliveryMethod.modal,
+    DeliveryMethod.bottomSheet,
+    DeliveryMethod.fullScreen,
+    DeliveryMethod.snackBar,
+    DeliveryMethod.tooltip,
+  ].contains(content.deliveryMethod);
+
+  Future<CampaignContent?> _prepareInApp(
+    BuildContext context,
+    CampaignContent content,
+    Campaign campaign, {
+    bool Function()? isCurrent,
+    bool step = false,
+    VoidCallback? onPresentationLocked,
+    bool Function(CampaignContent)? isSuitable,
+  }) async {
+    final preparation = _inAppPreparation;
+    if (preparation == null || !_isInApp(content)) return content;
+    final tooltip = content.deliveryMethod == DeliveryMethod.tooltip && !step;
+    bool current() => context.mounted && isCurrent?.call() != false;
+    bool occupied(CampaignContent candidate) =>
+        !step &&
+        candidate.deliveryMethod != DeliveryMethod.tooltip &&
+        (ModalImpression.hasLivePresentation ||
+            (candidate.deliveryMethod == DeliveryMethod.snackBar &&
+                SnackBarContent.isShowing));
+    if (!current() ||
+        (!tooltip && _preparing?.call() == true) ||
+        (!step && _isPresentationLocked) ||
+        occupied(content)) {
+      if (current() && !step && _isPresentationLocked) onPresentationLocked?.call();
+      talker.info(
+        'In-app preparation refused ${step ? "step" : "candidate"} ${content.contentId}',
+      );
+      return null;
+    }
+    final token = current;
+    if (!tooltip) _preparing = token;
+    final identity = IdentityVersion.current;
+    final invalidated = Completer<void>();
+    void changed() {
+      if (!invalidated.isCompleted) invalidated.complete();
+    }
+
+    IdentityVersion.addListener(changed);
+    try {
+      final result = await preparation.prepare(
+        content,
+        campaign,
+        invalidated: invalidated.future,
+      );
+      if (result != null && current() && identity == IdentityVersion.current &&
+          !step && _isPresentationLocked) {
+        onPresentationLocked?.call();
+      }
+      if ((!tooltip && !identical(_preparing, token)) ||
+          identity != IdentityVersion.current ||
+          !current() ||
+          (!step && _isPresentationLocked) ||
+          result == null ||
+          occupied(result) ||
+          !_isInApp(result) ||
+          isSuitable?.call(result) == false ||
+          (step && result.deliveryMethod == DeliveryMethod.tooltip) ||
+          !isContentRenderable(
+            result,
+            hasProductBuilder: productWidgetBuilder != null,
+          )) {
+        talker.info(
+          'In-app preparation refused ${step ? "step" : "candidate"} ${content.contentId}',
+        );
+        return null;
+      }
+      return bindPreparedContent(result, content);
+    } finally {
+      IdentityVersion.removeListener(changed);
+      if (identical(_preparing, token)) _preparing = null;
+    }
+  }
+
+  Future<CampaignContent?> Function(CampaignContent, Campaign)?
+  _candidatePreparation(
+    BuildContext context,
+    _PresentationTicket ticket,
+    PresentationRequest request,
+    PresentationReservation? Function() reservation,
+    void Function(CampaignContent?) accept,
+    Stopwatch preparationTime,
+  ) {
+    if (_inAppPreparation == null) return null;
+    return (content, campaign) async {
+      final held = reservation();
+      if (held != null) _presentationGate.hold(held);
+      preparationTime.start();
+      try {
+        final prepared = await _prepareInApp(
+          context,
+          content,
+          campaign,
+          isSuitable: (prepared) => !_requiresPlacement(prepared, campaign),
+          isCurrent: () =>
+              ticket.isSameScreen(context) &&
+              _presentationGate.isCurrent(request) &&
+              held != null &&
+              _presentationGate.owns(held),
+        );
+        accept(prepared);
+        return prepared;
+      } finally {
+        preparationTime.stop();
+      }
+    };
+  }
 
   static final GravitySDK instance = GravitySDK._();
 
@@ -124,6 +248,7 @@ class GravitySDK {
     ProductWidgetBuilder? productWidgetBuilder,
     GravityEventCallback? gravityEventCallback,
     GravityContentCallback? gravityContentCallback,
+    InAppPreparation? inAppPreparation,
     LogLevel logLevel = LogLevel.info,
   }) async {
     offlineQueue.validate();
@@ -135,6 +260,7 @@ class GravitySDK {
     this.productWidgetBuilder = productWidgetBuilder;
     this.gravityEventCallback = gravityEventCallback;
     this.gravityContentCallback = gravityContentCallback;
+    _inAppPreparation = inAppPreparation;
 
     LoggerManager.instance.configure(logLevel);
     IdentityVersion.bump(reloadInline: queueChanged);
@@ -435,6 +561,8 @@ class GravitySDK {
     _checkIsInitialized();
     PresentationReservation? reservation;
     var handedOff = false;
+    CampaignContent? preparedRoot;
+    final preparationTime = Stopwatch();
     final request = _presentationGate.beginRequest(
       pageContext.location,
       IdentityVersion.current,
@@ -488,6 +616,14 @@ class GravitySDK {
         extractCampaigns: (result) => result.data,
         section: 'GravitySDK.trackView',
         requireRenderableElements: true,
+        prepareCandidate: _candidatePreparation(
+          context,
+          ticket,
+          request,
+          () => reservation,
+          (content) => preparedRoot = content,
+          preparationTime,
+        ),
         isCurrent: () => ticket.isSameUser,
         canContinueFromEmpty: () =>
             context.mounted &&
@@ -505,7 +641,9 @@ class GravitySDK {
       if (!context.mounted ||
           _isStale(
             startedAt,
-            extra: Duration(milliseconds: campaignIdObj.delayTime),
+            extra:
+                Duration(milliseconds: campaignIdObj.delayTime) +
+                preparationTime.elapsed,
           )) {
         return;
       }
@@ -518,9 +656,11 @@ class GravitySDK {
       if (_skipIfPresentationLocked(campaignIdObj.campaignId)) return;
 
       final campaign = result.data.first;
-      final root = resolveRootContent(
-        campaign.payload.firstOrNull?.contents ?? const [],
-      );
+      final root =
+          preparedRoot ??
+          resolveRootContent(
+            campaign.payload.firstOrNull?.contents ?? const [],
+          );
       if (root == null) return;
       final tracksAppearance =
           root.deliveryMethod == DeliveryMethod.modal ||
@@ -612,13 +752,14 @@ class GravitySDK {
         contentSetting: contentSettings,
       );
 
-      final deliveryContext = context.mounted
+      BuildContext? currentContext() => context.mounted
           ? context
           : AnchorRegistry.instance
                     .bindingOwner(selector, anchorOwner, requestIdentity)
                     ?.key
                     .currentContext ??
                 (screenContext?.mounted == true ? screenContext : null);
+      var deliveryContext = currentContext();
       if (deliveryContext == null || !deliveryContext.mounted) return;
       if (!context.mounted && !ticket._topsUnchanged(deliveryContext)) return;
 
@@ -636,11 +777,17 @@ class GravitySDK {
 
       final campaign = response.data.firstOrNull;
       if (campaign == null) return;
-      final content = resolveRootContent(
+      var content = resolveRootContent(
         campaign.payload.firstOrNull?.contents ?? const [],
       );
       if (content == null) return;
-      if (!isContentRenderable(content, hasProductBuilder: productWidgetBuilder != null)) return;
+      if ((_inAppPreparation == null || !_isInApp(content)) &&
+          !isContentRenderable(
+            content,
+            hasProductBuilder: productWidgetBuilder != null,
+          )) {
+        return;
+      }
       final tooltipResponse = content.deliveryMethod == DeliveryMethod.tooltip;
       if ((!ticket.isSameUser || !tooltipResponse) &&
           _skipIfNoLongerRelevant(
@@ -651,7 +798,7 @@ class GravitySDK {
         return;
       }
       if (_skipIfPresentationLocked(
-        campaign.payload.firstOrNull?.campaignId ?? selector,
+            campaign.payload.firstOrNull?.campaignId ?? selector,
       )) {
         _deferAnchorRequest(
           deliveryContext,
@@ -677,7 +824,7 @@ class GravitySDK {
           return;
         }
         if (_skipIfPresentationLocked(
-          campaign.payload.firstOrNull?.campaignId ?? selector,
+            campaign.payload.firstOrNull?.campaignId ?? selector,
         )) {
           _deferAnchorRequest(
             deliveryContext,
@@ -701,15 +848,41 @@ class GravitySDK {
           deliveryPending: GravityRepo.instance.hasPendingImpression(scope, id),
         );
         if (reservation == null) return;
+        if (_inAppPreparation != null) {
+          for (final variation in campaign.payload) {
+            for (final loaded in variation.contents) {
+              ContentEventsService.instance.sendContentLoaded(
+                content: loaded,
+                campaign: campaign,
+              );
+            }
+          }
+          _presentationGate.hold(reservation);
+          final requestContext = deliveryContext;
+          content = await _prepareInApp(
+            tooltipResponse && screenContext?.mounted == true ? screenContext! : requestContext,
+            content,
+            campaign,
+            onPresentationLocked: () => _deferAnchorRequest(requestContext, selector, pageContext, anchorOwner),
+            isCurrent: () =>
+                ticket.isSameUser &&
+                _presentationGate.owns(reservation!) &&
+                (tooltipResponse || ticket.isSameScreen(requestContext)),
+          );
+          deliveryContext = currentContext();
+          if (content == null || deliveryContext == null || !deliveryContext.mounted) return;
+          if (content.deliveryMethod != DeliveryMethod.tooltip && !ticket.isSameScreen(deliveryContext)) return;
+        }
         impression = ContentEventsService.instance.createModalImpression(
           content: content,
           campaign: campaign,
           reservation: reservation,
           isValid: () =>
-              ticket.isSameUser && _presentationGate.owns(reservation!),
+                  ticket.isSameUser && _presentationGate.owns(reservation!),
         );
         handedOff = true;
       }
+      if (!deliveryContext.mounted) return;
       _showBackendContent(
         deliveryContext,
         content,
@@ -723,7 +896,7 @@ class GravitySDK {
     } catch (e, stackTrace) {
       // The request was made for a user who is gone by now; its failure says
       // nothing about the content of the current one.
-      if (_shouldAskAgainForNewUser(ticket, context)) {
+      if (context.mounted && _shouldAskAgainForNewUser(ticket, context)) {
         return fetchAnchorContent(
           context: context,
           selector: selector,
@@ -758,6 +931,8 @@ class GravitySDK {
     _checkIsInitialized();
     PresentationReservation? reservation;
     var handedOff = false;
+    CampaignContent? preparedRoot;
+    final preparationTime = Stopwatch();
     final request = _presentationGate.beginRequest(
       pageContext.location,
       IdentityVersion.current,
@@ -812,6 +987,14 @@ class GravitySDK {
         extractCampaigns: (result) => result.data,
         section: 'GravitySDK.triggerEvent',
         requireRenderableElements: true,
+        prepareCandidate: _candidatePreparation(
+          context,
+          ticket,
+          request,
+          () => reservation,
+          (content) => preparedRoot = content,
+          preparationTime,
+        ),
         isCurrent: () => ticket.isSameUser,
         canContinueFromEmpty: () =>
             context.mounted &&
@@ -829,7 +1012,9 @@ class GravitySDK {
       if (!context.mounted ||
           _isStale(
             startedAt,
-            extra: Duration(milliseconds: campaignIdObj.delayTime),
+            extra:
+                Duration(milliseconds: campaignIdObj.delayTime) +
+                preparationTime.elapsed,
           )) {
         return;
       }
@@ -842,9 +1027,11 @@ class GravitySDK {
       if (_skipIfPresentationLocked(campaignIdObj.campaignId)) return;
 
       final campaign = result.data.first;
-      final root = resolveRootContent(
-        campaign.payload.firstOrNull?.contents ?? const [],
-      );
+      final root =
+          preparedRoot ??
+          resolveRootContent(
+            campaign.payload.firstOrNull?.contents ?? const [],
+          );
       if (root == null) return;
       final tracksAppearance =
           root.deliveryMethod == DeliveryMethod.modal ||
@@ -1015,12 +1202,16 @@ class GravitySDK {
     // variation has no root. Manual and headless loads keep their own policy.
     if (requireRootForLoad) {
       final campaign = content.data.firstOrNull;
-      final root = resolveRootContent(campaign?.payload.firstOrNull?.contents ?? const []);
+      final root = resolveRootContent(
+        campaign?.payload.firstOrNull?.contents ?? const [],
+      );
       if (root == null || _requiresPlacement(root, campaign!)) return content;
     }
 
-    final hasRequestedVariation = content.data.any((campaign) =>
-        campaign.payload.any((payload) => payload.campaignId == campaignId));
+    final hasRequestedVariation = content.data.any(
+      (campaign) =>
+          campaign.payload.any((payload) => payload.campaignId == campaignId),
+    );
     for (final campaign in content.data) {
       for (final payload in campaign.payload) {
         if (hasRequestedVariation && payload.campaignId != campaignId) continue;
@@ -1137,9 +1328,7 @@ class GravitySDK {
     required PageContext pageContext,
     List<RtRule>? rules,
   }) => _getContentByCampaignIdWithDetails(
-    campaignId: campaignId,
-    pageContext: pageContext,
-    rules: rules,
+    campaignId: campaignId, pageContext: pageContext, rules: rules,
   );
 
   Future<GravityDataResponse<ContentResponse>>
@@ -1180,8 +1369,13 @@ class GravitySDK {
     GravityDataResponse<ContentResponse> response, {
     String? campaignId,
   }) {
-    final hasRequestedVariation = campaignId != null && response.data.data.any((campaign) =>
-        campaign.payload.any((payload) => payload.campaignId == campaignId));
+    final hasRequestedVariation =
+        campaignId != null &&
+        response.data.data.any(
+          (campaign) => campaign.payload.any(
+            (payload) => payload.campaignId == campaignId,
+          ),
+        );
     for (final campaign in response.data.data) {
       for (final payload in campaign.payload) {
         if (hasRequestedVariation && payload.campaignId != campaignId) continue;
@@ -1312,6 +1506,8 @@ class GravitySDK {
     bool Function()? canContinueFromEmpty,
     // NoShow callers render the returned root themselves.
     bool requireRenderableElements = false,
+    Future<CampaignContent?> Function(CampaignContent, Campaign)?
+    prepareCandidate,
   }) async {
     final sorted = List.of(campaigns);
     mergeSort(sorted, compare: (a, b) => b.priority.compareTo(a.priority));
@@ -1342,8 +1538,17 @@ class GravitySDK {
           if (!canSkipEmpty()) return null;
           continue;
         }
-        if (requireRenderableElements &&
-            !isContentRenderable(content, hasProductBuilder: productWidgetBuilder != null)) {
+        if (prepareCandidate != null && _isInApp(content)) {
+          final prepared = await prepareCandidate(content, campaign);
+          if (prepared == null) {
+            if (!canSkipEmpty()) return null;
+            continue;
+          }
+        } else if (requireRenderableElements &&
+            !isContentRenderable(
+              content,
+              hasProductBuilder: productWidgetBuilder != null,
+            )) {
           if (!canSkipEmpty()) return null;
           continue;
         }
@@ -1424,6 +1629,8 @@ class GravitySDK {
   /// Handles an `open_step` action: finds the content whose `step` matches
   /// [onClick.step], closes the current in-app content per its deliveryMethod
   /// (an inline root is kept), then renders the step with the normal renderer.
+  /// Returns a Future only when asynchronous preparation is needed; otherwise
+  /// the transition completes synchronously and returns null.
   void openStep({
     required BuildContext context,
     required OnClick onClick,
@@ -1433,7 +1640,35 @@ class GravitySDK {
     ModalImpression? impression,
     bool formEffect = false,
   }) {
-    if (!context.mounted) return;
+    final pending = _openStep(
+      context: context,
+      onClick: onClick,
+      currentContent: currentContent,
+      campaign: campaign,
+      session: session,
+      impression: impression,
+      formEffect: formEffect,
+    );
+    if (pending != null) {
+      unawaited(
+        pending.catchError((Object error, StackTrace stack) {
+          _reportError(error, stack, section: 'GravitySDK.openStep');
+        }),
+      );
+    }
+  }
+
+  Future<void>? _openStep({
+    required BuildContext context,
+    required OnClick onClick,
+    required CampaignContent currentContent,
+    required Campaign campaign,
+    FormSession? session,
+    ModalImpression? impression,
+    bool formEffect = false,
+    CampaignContent? prepared,
+  }) {
+    if (!context.mounted) return null;
     session ??= SnackBarContent.sessionOf(context);
 
     if (const [
@@ -1443,7 +1678,7 @@ class GravitySDK {
         ].contains(currentContent.deliveryMethod) &&
         InAppRoute.isOwned(context) &&
         !InAppRoute.canAct(context)) {
-      return;
+      return null;
     }
 
     void unavailableStep(String warning) {
@@ -1474,7 +1709,7 @@ class GravitySDK {
       unavailableStep(
         'open_step: step ${onClick.step} not found in campaign contents',
       );
-      return;
+      return null;
     }
 
     if (matches.length > 1) {
@@ -1483,13 +1718,55 @@ class GravitySDK {
       );
     }
 
-    final stepContent = matches.first;
+    final stepContent = prepared ?? matches.first;
+    if (prepared == null &&
+        _inAppPreparation != null &&
+        _isInApp(stepContent)) {
+      final sourceRoute = ModalRoute.of(context);
+      final sourceImpression =
+          impression ?? ModalImpressionScope.maybeOf(context);
+      final ticket = _PresentationTicket.take(context);
+      bool current() =>
+          ticket.isSameUser &&
+          context.mounted &&
+          ticket._topsUnchanged(context) &&
+          (currentContent.deliveryMethod != DeliveryMethod.snackBar &&
+                  currentContent.deliveryMethod != DeliveryMethod.tooltip ||
+              InAppDismissal.instance.isOpen(currentContent.contentId)) &&
+          (InAppRoute.isOwned(context)
+              ? InAppRoute.canAct(context)
+              : (sourceRoute?.isCurrent ?? true) &&
+                    sourceImpression?.closedBeforeAppearance != true &&
+                    (currentContent.deliveryMethod != DeliveryMethod.snackBar ||
+                        SnackBarContent.isShowing) &&
+                    (currentContent.deliveryMethod != DeliveryMethod.tooltip ||
+                        TooltipOverlay.isShowing));
+      return _prepareInApp(
+        context,
+        stepContent,
+        campaign,
+        step: true,
+        isCurrent: current,
+      ).then<void>((result) {
+        if (result == null || !context.mounted || !current()) return;
+        _openStep(
+          context: context,
+          onClick: onClick,
+          currentContent: currentContent,
+          campaign: campaign,
+          session: session,
+          impression: sourceImpression,
+          formEffect: formEffect,
+          prepared: result,
+        );
+      });
+    }
 
     if (stepContent.deliveryMethod == DeliveryMethod.tooltip) {
       unavailableStep(
         'open_step: tooltip step ${onClick.step} is not supported (no anchor selector)',
       );
-      return;
+      return null;
     }
 
     if (formEffect) {
@@ -1509,18 +1786,20 @@ class GravitySDK {
           'open_step: step ${onClick.step} (${method.name}) cannot be shown '
           'from a form; the form stays open',
         );
-        return;
+        return null;
       }
     }
     if ((stepContent.deliveryMethod == DeliveryMethod.inline &&
             currentContent.deliveryMethod != DeliveryMethod.inline) ||
-        !isContentRenderable(stepContent,
-            hasProductBuilder: productWidgetBuilder != null)) {
+        !isContentRenderable(
+          stepContent,
+          hasProductBuilder: productWidgetBuilder != null,
+        )) {
       unavailableStep(
         'open_step: step ${onClick.step} (${stepContent.deliveryMethod.name}) '
         'cannot be shown',
       );
-      return;
+      return null;
     }
 
     final presentationContext = Navigator.of(context).context;
@@ -1528,7 +1807,7 @@ class GravitySDK {
     if (currentContent.deliveryMethod != DeliveryMethod.snackBar) session?.beginStepTransition();
     impression?.beginStep(
       onUnattachedClose: () {
-        if (impression?.closedBeforeAppearance == true) return;
+              if (impression?.closedBeforeAppearance == true) return;
         session?.finish(
           FormCloseReason.dismiss,
           content: currentContent,
@@ -1553,6 +1832,7 @@ class GravitySDK {
       impression?.closed();
       rethrow;
     }
+    return null;
   }
 
   /// Closes the SDK window with this [contentId]: a modal, bottom sheet, full
@@ -1602,9 +1882,16 @@ class GravitySDK {
     bool isAnchorRequest = false,
   }) {
     try {
+      if (content.deliveryMethod != DeliveryMethod.tooltip &&
+          _preparing?.call() == true) {
+        impression?.closed();
+        return false;
+      }
       impression?.endStepTransition();
-      if (!isContentRenderable(content,
-        hasProductBuilder: productWidgetBuilder != null)) {
+      if (!isContentRenderable(
+        content,
+        hasProductBuilder: productWidgetBuilder != null,
+      )) {
         impression?.closed();
         return false;
       }
@@ -1651,7 +1938,7 @@ class GravitySDK {
       if (content.deliveryMethod == DeliveryMethod.modal ||
           content.deliveryMethod == DeliveryMethod.bottomSheet ||
           content.deliveryMethod == DeliveryMethod.fullScreen) {
-        session ??= _createFormSession(pageContext, campaign);
+        session ??= _createFormSession(pageContext, campaign, content);
         session.presentStep(content);
       }
       switch (content.deliveryMethod) {
@@ -1660,7 +1947,7 @@ class GravitySDK {
             context,
             content,
             campaign,
-            session ?? _createFormSession(pageContext, campaign),
+            session ?? _createFormSession(pageContext, campaign, content),
             impression,
           );
           return true;
@@ -1669,7 +1956,7 @@ class GravitySDK {
             context,
             content,
             campaign,
-            session ?? _createFormSession(pageContext, campaign),
+            session ?? _createFormSession(pageContext, campaign, content),
             impression,
           );
           return true;
@@ -1678,7 +1965,7 @@ class GravitySDK {
             context,
             content,
             campaign,
-            session ?? _createFormSession(pageContext, campaign),
+            session ?? _createFormSession(pageContext, campaign, content),
             impression,
           );
           return true;
@@ -1725,6 +2012,7 @@ class GravitySDK {
   FormSession _createFormSession(
     PageContext? pageContext,
     Campaign campaign,
+    CampaignContent content,
   ) {
     return FormSession(
       pageContext:
@@ -1734,7 +2022,8 @@ class GravitySDK {
             data: [],
             location: '',
           ),
-      hasFormElements: campaignHasFormElements(campaign),
+      hasFormElements:
+          campaignHasFormElements(campaign) || contentHasFormElements(content),
     );
   }
 
@@ -1794,7 +2083,7 @@ class GravitySDK {
       ).then((_) {
         if (!session.consumeStepTransition()) {
           impression?.closed();
-          if (impression?.closedBeforeAppearance == true) return;
+              if (impression?.closedBeforeAppearance == true) return;
           session.finish(
             FormCloseReason.dismiss,
             content: content,
@@ -1846,7 +2135,7 @@ class GravitySDK {
       ).whenComplete(() {
         if (!session.consumeStepTransition()) {
           impression?.closed();
-          if (impression?.closedBeforeAppearance == true) return;
+              if (impression?.closedBeforeAppearance == true) return;
           session.finish(
             FormCloseReason.dismiss,
             content: content,
@@ -2103,4 +2392,26 @@ class _PresentationTicket {
     });
     return found;
   }
+}
+
+/// Internal awaitable step transition; the public method remains synchronous.
+@internal
+extension PreparedInAppSteps on GravitySDK {
+  Future<void>? openPreparedStep({
+    required BuildContext context,
+    required OnClick onClick,
+    required CampaignContent currentContent,
+    required Campaign campaign,
+    FormSession? session,
+    ModalImpression? impression,
+    bool formEffect = false,
+  }) => _openStep(
+    context: context,
+    onClick: onClick,
+    currentContent: currentContent,
+    campaign: campaign,
+    session: session,
+    impression: impression,
+    formEffect: formEffect,
+  );
 }
