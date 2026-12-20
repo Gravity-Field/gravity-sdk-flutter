@@ -51,7 +51,9 @@ class GravityElement {
           onClickCallback: onClickCallback,
         );
       case ElementType.spacer:
-        return Spacer();
+        // Content scrolls, so there is no free height to fill; a flexible child
+        // in such a column fails a debug assertion.
+        return const SizedBox.shrink();
 
       case ElementType.productsContainer:
         if (products == null) return SizedBox.shrink();
