@@ -1434,6 +1434,7 @@ class GravitySDK {
     bool formEffect = false,
   }) {
     if (!context.mounted) return;
+    session ??= SnackBarContent.sessionOf(context);
 
     if (const [
           DeliveryMethod.modal,
@@ -1524,7 +1525,7 @@ class GravitySDK {
 
     final presentationContext = Navigator.of(context).context;
     impression ??= ModalImpressionScope.maybeOf(context);
-    session?.beginStepTransition();
+    if (currentContent.deliveryMethod != DeliveryMethod.snackBar) session?.beginStepTransition();
     impression?.beginStep(
       onUnattachedClose: () {
         if (impression?.closedBeforeAppearance == true) return;
@@ -1535,15 +1536,18 @@ class GravitySDK {
         );
       },
     );
+    final replaceSnackbar = currentContent.deliveryMethod == DeliveryMethod.snackBar
+        ? InAppDismissal.instance.replacementFor(currentContent.contentId) : null;
     try {
       _dismissCurrentInApp(context, currentContent);
-      _showBackendContent(
+      final accepted = _showBackendContent(
         presentationContext,
         stepContent,
         campaign,
         session: session,
         impression: impression,
       );
+      if (accepted) replaceSnackbar?.call();
     } catch (_) {
       impression?.endStepTransition();
       impression?.closed();
@@ -1551,8 +1555,17 @@ class GravitySDK {
     }
   }
 
-  /// Closes an attached tooltip and completes after physical removal.
-  /// Returns false for an unshown or already closing tooltip.
+  /// Closes the SDK window with this [contentId]: a modal, bottom sheet, full
+  /// screen, snackbar or tooltip. The close is tracked once, as when the user
+  /// closes the window.
+  ///
+  /// Completes with `true` after the window and its closing animation are gone,
+  /// so the app can navigate right after it. A popped route whose navigator
+  /// disables tickers completes immediately; its animation finishes on return.
+  /// Completes with `false` when no
+  /// window with this [contentId] is shown or it is already closing.
+  ///
+  /// Inline content, app routes and other SDK windows are not affected.
   Future<bool> dismissInApp(String contentId) {
     _checkIsInitialized();
     return InAppDismissal.instance.dismiss(contentId);
@@ -1569,15 +1582,15 @@ class GravitySDK {
         InAppRoute.close(context);
       case DeliveryMethod.tooltip:
         TooltipOverlay.dismiss(legacyStep: true);
-      case DeliveryMethod.inline:
       case DeliveryMethod.snackBar:
+      case DeliveryMethod.inline:
       case DeliveryMethod.json:
       case DeliveryMethod.unknown:
         break;
     }
   }
 
-  void _showBackendContent(
+  bool _showBackendContent(
     BuildContext context,
     CampaignContent content,
     Campaign campaign, {
@@ -1593,11 +1606,11 @@ class GravitySDK {
       if (!isContentRenderable(content,
         hasProductBuilder: productWidgetBuilder != null)) {
         impression?.closed();
-        return;
+        return false;
       }
       if (!context.mounted) {
         impression?.closed();
-        return;
+        return false;
       }
       final tracksAppearance =
           content.deliveryMethod == DeliveryMethod.modal ||
@@ -1618,7 +1631,7 @@ class GravitySDK {
           content.deliveryMethod == DeliveryMethod.snackBar &&
           (ModalImpression.hasLivePresentation || SnackBarContent.isShowing)) {
         impression?.closed();
-        return;
+        return false;
       }
       if (tracksAppearance &&
           content.deliveryMethod != DeliveryMethod.snackBar &&
@@ -1632,7 +1645,7 @@ class GravitySDK {
               ),
             )) {
           impression?.closed();
-          return;
+          return false;
         }
       }
       if (content.deliveryMethod == DeliveryMethod.modal ||
@@ -1650,6 +1663,7 @@ class GravitySDK {
             session ?? _createFormSession(pageContext, campaign),
             impression,
           );
+          return true;
         case DeliveryMethod.bottomSheet:
           _showBottomSheetContent(
             context,
@@ -1658,6 +1672,7 @@ class GravitySDK {
             session ?? _createFormSession(pageContext, campaign),
             impression,
           );
+          return true;
         case DeliveryMethod.fullScreen:
           _showFullScreenContent(
             context,
@@ -1666,8 +1681,9 @@ class GravitySDK {
             session ?? _createFormSession(pageContext, campaign),
             impression,
           );
+          return true;
         case DeliveryMethod.snackBar:
-          _showSnackBar(context, content, campaign, impression);
+          return _showSnackBar(context, content, campaign, impression, session);
         case DeliveryMethod.tooltip:
           if (selector != null) {
             _showTooltipContent(
@@ -1680,13 +1696,16 @@ class GravitySDK {
               anchorOwner,
               isAnchorRequest,
             );
+            return true;
           } else {
             impression?.closed();
+            return false;
           }
         case DeliveryMethod.json:
         case DeliveryMethod.inline:
         case DeliveryMethod.unknown:
           impression?.closed();
+          return false;
       }
     } catch (e, stackTrace) {
       impression?.closed();
@@ -1700,6 +1719,7 @@ class GravitySDK {
         cause: e,
       );
     }
+    return false;
   }
 
   FormSession _createFormSession(
@@ -1873,11 +1893,12 @@ class GravitySDK {
     }
   }
 
-  void _showSnackBar(
+  bool _showSnackBar(
     BuildContext context,
     CampaignContent content,
     Campaign campaign,
     ModalImpression? impression,
+    FormSession? session,
   ) {
     final template = content.templateSystemName;
 
@@ -1886,7 +1907,7 @@ class GravitySDK {
         template == TemplateSystemName.unknown ||
         content.variables.frameUI == null) {
       impression?.closed();
-      return;
+      return false;
     }
 
     final snackBarContent = SnackBarContent.getSnackBar(
@@ -1900,11 +1921,14 @@ class GravitySDK {
         context: context,
         snackBarContent: snackBarContent,
         impression: impression,
+        session: session,
         durationSeconds: effectiveSnackbarDurationSeconds(content),
       );
+      return true;
     } else {
       impression?.closed();
     }
+    return false;
   }
 
   void _checkIsInitialized() {

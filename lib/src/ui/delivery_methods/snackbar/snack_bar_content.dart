@@ -1,3 +1,5 @@
+import '../../../forms/form_session.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -12,6 +14,7 @@ import '../../../models/external/tracking_event.dart';
 import '../../../models/external/campaign.dart';
 import '../../../models/internal/campaign_content.dart';
 import '../../../utils/content_events_service.dart';
+import '../../../utils/in_app_dismissal.dart';
 import '../../../utils/modal_impression.dart';
 import 'snack_bar_content_2.dart';
 
@@ -25,6 +28,9 @@ abstract class SnackBarContent {
 
   // The public buildContent callback remains a VoidCallback. The overlay
   // carries its additional close-action detail through an internal scope.
+  static FormSession? sessionOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_SnackBarSessionScope>()?.session;
+
   static void dismiss(BuildContext context, VoidCallback? onDismiss, {bool closeAction = false}) {
     final scope = context.getInheritedWidgetOfExactType<_SnackBarDismissScope>();
     if (scope != null) {
@@ -64,6 +70,7 @@ abstract class SnackBarContent {
     required SnackBarContent snackBarContent,
     required int durationSeconds,
     ModalImpression? impression,
+    FormSession? session,
   }) {
     _pending++;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -93,6 +100,7 @@ abstract class SnackBarContent {
           builder: (overlayContext) {
             return _SnackBarOverlay(
               impression: impression,
+              session: session,
               initialTopOffset: topOffset,
               topOffset: () => context.mounted
                   ? _calculateTopOffset(context)
@@ -173,6 +181,13 @@ abstract class SnackBarContent {
   }
 }
 
+class _SnackBarSessionScope extends InheritedWidget {
+  const _SnackBarSessionScope({required this.session, required super.child});
+  final FormSession? session;
+  @override
+  bool updateShouldNotify(_SnackBarSessionScope oldWidget) => session != oldWidget.session;
+}
+
 class _SnackBarDismissScope extends InheritedWidget {
   const _SnackBarDismissScope({required this.onDismiss, required super.child});
   final ValueChanged<bool> onDismiss;
@@ -183,6 +198,7 @@ class _SnackBarDismissScope extends InheritedWidget {
 
 class _SnackBarOverlay extends StatefulWidget {
   final ModalImpression? impression;
+  final FormSession? session;
   final double initialTopOffset;
   final double Function() topOffset;
   final int durationSeconds;
@@ -191,6 +207,7 @@ class _SnackBarOverlay extends StatefulWidget {
 
   const _SnackBarOverlay({
     this.impression,
+    this.session,
     required this.initialTopOffset,
     required this.topOffset,
     required this.durationSeconds,
@@ -206,10 +223,48 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   ModalImpression? _impression;
   int? _attachment;
+  InAppDismissalHandle? _dismissal;
+  final _removed = Completer<bool>();
   Timer? _dismissTimer;
   Timer? _visibilityTimer;
   bool _visible = false;
   bool _dismissing = false;
+  bool _replaced = false;
+
+  void _replace() {
+    if (!mounted || _replaced) return;
+    _replaced = true;
+    _dismissing = true;
+    _dismissTimer?.cancel();
+    _visibilityTimer?.cancel();
+    if (_dismissal != null) InAppDismissal.instance.remove(_dismissal!);
+    _finishRemoval();
+  }
+  bool _removalRequested = false;
+  ValueListenable<bool>? _tickers;
+
+  void _finishRemoval() {
+    if (!mounted || _removalRequested) return;
+    _removalRequested = true;
+    widget.onDismiss();
+  }
+
+  void _tickersChanged() {
+    if (_dismissing && _tickers?.value == false) _finishRemoval();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // ignore: deprecated_member_use
+    final tickers = TickerMode.getNotifier(context);
+    if (!identical(tickers, _tickers)) {
+      _tickers?.removeListener(_tickersChanged);
+      _tickers = tickers;
+      tickers.addListener(_tickersChanged);
+    }
+    _tickersChanged();
+  }
   bool _hasAppeared = false;
   bool _positivePaint = false;
   bool _appearanceScheduled = false;
@@ -235,6 +290,17 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
       );
     }
     _attachment = _impression?.attach();
+    if (content != null) {
+      _dismissal = InAppDismissal.instance.register(
+        contentId: content.contentId,
+        isOpen: () => mounted && !_dismissing,
+        onReplace: _replace,
+        close: () {
+          _dismiss();
+          return _removed.future;
+        },
+      );
+    }
     _controller = AnimationController(
       duration: const Duration(milliseconds: 300),
       vsync: this,
@@ -301,8 +367,12 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
         GravitySDK.instance.gravityEventCallback?.call(ContentCloseEvent(content, campaign));
       } catch (_) {}
     }
+    if (!animationsRun(context)) {
+      _finishRemoval();
+      return;
+    }
     _controller.reverse().then((_) {
-      if (mounted) widget.onDismiss();
+      _finishRemoval();
     });
   }
 
@@ -346,11 +416,14 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
 
   @override
   void dispose() {
+    _tickers?.removeListener(_tickersChanged);
     WidgetsBinding.instance.removeObserver(this);
     _dismissTimer?.cancel();
     _visibilityTimer?.cancel();
-    _impression?.closed(attachment: _attachment);
+    if (!_replaced) _impression?.closed(attachment: _attachment);
     _controller.dispose();
+    if (_dismissal != null) InAppDismissal.instance.remove(_dismissal!);
+    _removed.complete(true);
     super.dispose();
   }
 
@@ -387,12 +460,15 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
                 },
                 child: _SnackBarDismissScope(
                   onDismiss: (closeAction) => _dismiss(closeAction: closeAction),
-                  child: _impression == null
-                      ? Builder(builder: contents)
-                      : ModalImpressionScope(
-                          impression: _impression!,
-                          child: Builder(builder: contents),
-                        ),
+                  child: _SnackBarSessionScope(
+                    session: widget.session,
+                    child: _impression == null
+                        ? Builder(builder: contents)
+                        : ModalImpressionScope(
+                            impression: _impression!,
+                            child: Builder(builder: contents),
+                          ),
+                  ),
                 ),
               ),
               ),

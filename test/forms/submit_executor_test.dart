@@ -151,7 +151,7 @@ Future<BuildContext> _pumpFormRoute(WidgetTester tester) async {
       builder: (context) {
         formContext = context;
         // Model the ownership normally registered by the SDK surface.
-        InAppRoute.register(context);
+        InAppRoute.register(context, 'form-route');
         return const SizedBox(
           key: ValueKey('form-route'),
           height: 120,

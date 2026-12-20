@@ -68,7 +68,7 @@ class _BottomSheetContentState extends State<BottomSheetContent> {
   );
 
   Widget _buildContent(BuildContext context) {
-    InAppRoute.register(context);
+    InAppRoute.register(context, widget.content.contentId);
     final frameUi = widget.content.variables.frameUI;
     final container = frameUi?.container;
     final close = frameUi?.close;
