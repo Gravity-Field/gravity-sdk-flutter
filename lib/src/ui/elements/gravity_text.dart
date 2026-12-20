@@ -12,7 +12,7 @@ class GravityText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = element.style!;
+    final style = element.style ?? Style();
 
     final textAlign = switch (style.contentAlignment) {
       null => null,

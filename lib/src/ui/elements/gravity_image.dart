@@ -16,7 +16,7 @@ class GravityImageWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = element.style!;
+    final style = element.style ?? Style();
     final layoutWidth = style.layoutWidth;
     final onClick = element.onClick;
 
