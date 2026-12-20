@@ -4,6 +4,7 @@ import '../../data/error_reporting/error_reporter.dart';
 import '../actions/action.dart';
 import '../actions/on_click.dart';
 import 'condition.dart';
+import 'item_card.dart';
 import 'style.dart';
 
 part 'element.g.dart';
@@ -20,6 +21,8 @@ enum ElementType {
   spacer,
   @JsonValue('products-container')
   productsContainer,
+  @JsonValue('items-container')
+  itemsContainer,
   @JsonValue('webview')
   webview,
   @JsonValue('option-select')
@@ -53,6 +56,8 @@ class Element {
   final String? placeholder;
   @JsonKey(includeFromJson: false, includeToJson: false)
   final Condition? visibleWhen;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final ItemCard? itemCard;
 
   Element({
     required this.type,
@@ -68,10 +73,14 @@ class Element {
     this.showCounter,
     this.placeholder,
     this.visibleWhen,
+    this.itemCard,
   });
 
   factory Element.fromJson(Map<String, dynamic> json) {
     try {
+      if (const ['itemsContainer', 'items_container'].contains(json['type'])) {
+        json = {...json, 'type': 'items-container'};
+      }
       final result = _$ElementFromJson(json);
       if (result.type == ElementType.unknown) {
         return _demote(json, 'Unknown element type');
@@ -180,6 +189,9 @@ class Element {
         showCounter: rawShowCounter as bool?,
         placeholder: rawPlaceholder as String?,
         visibleWhen: visibleWhen,
+        itemCard: result.type == ElementType.itemsContainer && json['itemCard'] != null
+            ? ItemCard.fromJson(json['itemCard'] as Map<String, dynamic>)
+            : null,
       );
     } catch (error) {
       return _demote(json, 'Invalid element payload: $error');

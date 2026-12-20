@@ -31,6 +31,20 @@ bool isContentRenderable(
       return hasProductBuilder &&
           (content.products?.slots?.isNotEmpty ?? false);
     }
+    if (element.type == ElementType.itemsContainer) {
+      // Snackbars do not draw cards.
+      return method != DeliveryMethod.snackBar &&
+          hasRenderableItems(content, element);
+    }
     return true;
   });
+}
+
+/// An items container draws cards, or at least the space its style reserves.
+bool hasRenderableItems(CampaignContent content, Element element) {
+  final items = content.items;
+  if (items == null || element.itemCard == null) return false;
+  return items.isNotEmpty ||
+      (element.style?.size?.height ?? 0) > 0 ||
+      (element.style?.rowSpacing ?? 0) > 0;
 }

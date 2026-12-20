@@ -37,5 +37,6 @@ extension CampaignContentProducts on CampaignContent {
     products: products ?? this.products,
     events: events,
     step: step,
+    items: items,
   );
 }

@@ -12,6 +12,7 @@ import '../../models/external/campaign.dart';
 import '../../models/internal/campaign_content.dart';
 import '../../models/internal/element.dart';
 import '../../models/internal/delivery_type.dart';
+import '../../models/internal/item_card.dart';
 import '../../models/internal/products.dart';
 import '../elements/gravity_element.dart';
 
@@ -25,6 +26,7 @@ class GravityElementsColumn extends StatelessWidget {
     this.formsEnabled = false,
     this.products,
     this.elements,
+    this.item,
     this.crossAxisAlignment = CrossAxisAlignment.center,
     this.mainAxisAlignment = MainAxisAlignment.start,
     this.mainAxisSize = MainAxisSize.min,
@@ -37,6 +39,7 @@ class GravityElementsColumn extends StatelessWidget {
   final bool formsEnabled;
   final Products? products;
   final List<Element>? elements;
+  final ContentItem? item;
   final CrossAxisAlignment crossAxisAlignment;
   final MainAxisAlignment mainAxisAlignment;
   final MainAxisSize mainAxisSize;
@@ -110,6 +113,7 @@ class GravityElementsColumn extends StatelessWidget {
       campaign: campaign,
       element: element,
       products: products,
+      item: item,
       session: session,
       formsEnabled: formsEnabled,
       enabled: _isEnabled(element, visibleElements),
@@ -164,6 +168,13 @@ bool shouldAutoCloseOnClick(OnClick onClick) {
 /// auto-popped only on button clicks. Tooltip and snackbar images historically
 /// dismiss on any clickable element. Snackbar uses [shouldSnackbarCloseOnClick].
 bool shouldAutoPopOnClick(Element element, OnClick onClick) {
+  // Like Android and iOS, any tap in an items container follows closeOnClick,
+  // and close/cancel always close.
+  if (element.type == ElementType.itemsContainer) {
+    return onClick.action == Action.close ||
+        onClick.action == Action.cancel ||
+        shouldAutoCloseOnClick(onClick);
+  }
   return element.type == ElementType.button && shouldAutoCloseOnClick(onClick);
 }
 

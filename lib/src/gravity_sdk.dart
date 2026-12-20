@@ -35,6 +35,7 @@ import 'models/external/tracking_event.dart';
 import 'models/external/trigger_event.dart';
 import 'models/external/user.dart';
 import 'models/internal/campaign_content.dart';
+import 'models/internal/item_card.dart';
 import 'models/internal/tooltip_config.dart';
 import 'repos/gravity_repo.dart';
 import 'settings/product_widget_builder.dart';
@@ -1825,6 +1826,9 @@ class GravitySDK {
         campaign,
         session: session,
         impression: impression,
+        item: currentContent.items
+            ?.where((item) => item.id == onClick.itemId)
+            .firstOrNull,
       );
       if (accepted) replaceSnackbar?.call();
     } catch (_) {
@@ -1880,6 +1884,7 @@ class GravitySDK {
     FormSession? session,
     ModalImpression? impression,
     bool isAnchorRequest = false,
+    ContentItem? item,
   }) {
     try {
       if (content.deliveryMethod != DeliveryMethod.tooltip &&
@@ -1949,6 +1954,7 @@ class GravitySDK {
             campaign,
             session ?? _createFormSession(pageContext, campaign, content),
             impression,
+            item,
           );
           return true;
         case DeliveryMethod.bottomSheet:
@@ -1958,6 +1964,7 @@ class GravitySDK {
             campaign,
             session ?? _createFormSession(pageContext, campaign, content),
             impression,
+            item,
           );
           return true;
         case DeliveryMethod.fullScreen:
@@ -1967,6 +1974,7 @@ class GravitySDK {
             campaign,
             session ?? _createFormSession(pageContext, campaign, content),
             impression,
+            item,
           );
           return true;
         case DeliveryMethod.snackBar:
@@ -2066,6 +2074,7 @@ class GravitySDK {
     Campaign campaign,
     FormSession session,
     ModalImpression? impression,
+    ContentItem? item,
   ) {
     if (context.mounted) {
       final modal = ModalContent(
@@ -2073,6 +2082,7 @@ class GravitySDK {
         campaign: campaign,
         session: session,
         impression: impression,
+        item: item,
       );
 
       showDialog<void>(
@@ -2100,6 +2110,7 @@ class GravitySDK {
     Campaign campaign,
     FormSession session,
     ModalImpression? impression,
+    ContentItem? item,
   ) {
     if (context.mounted) {
       final bottomSheet = BottomSheetContent(
@@ -2107,6 +2118,7 @@ class GravitySDK {
         campaign: campaign,
         session: session,
         impression: impression,
+        item: item,
       );
 
       final frameUi = content.variables.frameUI;
@@ -2152,6 +2164,7 @@ class GravitySDK {
     Campaign campaign,
     FormSession session,
     ModalImpression? impression,
+    ContentItem? item,
   ) {
     if (context.mounted) {
       final fullScreen = FullScreenContent(
@@ -2159,6 +2172,7 @@ class GravitySDK {
         campaign: campaign,
         session: session,
         impression: impression,
+        item: item,
       );
       Navigator.of(context)
           .push<void>(

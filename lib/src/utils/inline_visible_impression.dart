@@ -54,6 +54,7 @@ CampaignContent _copyForPlacement(CampaignContent content) {
     products: content.products,
     events: content.events,
     step: content.step,
+    items: content.items,
   );
   _claims[copy] = InlineVisibleImpression();
   return copy;

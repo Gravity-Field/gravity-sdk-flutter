@@ -38,6 +38,8 @@ class Style {
   final GridSettings? gridSettings;
   final ProductContainerType? productContainerType;
   final RatingStyle? rating;
+  @JsonKey(fromJson: ParseUtils.finiteDimension)
+  final double? rowSpacing;
 
   Style({
     this.backgroundColor,
@@ -61,6 +63,7 @@ class Style {
     this.gridSettings,
     this.productContainerType,
     this.rating,
+    this.rowSpacing,
   });
 
   factory Style.fromJson(Map<String, dynamic> json) {

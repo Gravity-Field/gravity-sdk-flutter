@@ -5,6 +5,7 @@ import '../../utils/response_parsing.dart';
 import '../actions/event.dart';
 import 'content_custom.dart';
 import 'delivery_type.dart';
+import 'item_card.dart';
 import 'products.dart';
 import 'template_system_name.dart';
 import 'variables.dart';
@@ -42,7 +43,10 @@ class CampaignContent {
     required this.products,
     required this.events,
     this.step,
-  });
+    List<ContentItem>? items,
+  }) {
+    _items[this] = items;
+  }
 
   /// Raw `variables` object of this content, including keys with no typed
   /// counterpart in [Variables]. Shallow-unmodifiable.
@@ -66,12 +70,29 @@ class CampaignContent {
         tags: {'category': 'parsing'},
       );
     }
+    _items[result] = _parseItems(json['items']);
     return result;
   }
 }
 
+final _items = Expando<List<ContentItem>>();
+
+/// An extension, so that apps implementing [CampaignContent] still compile.
+extension CampaignContentItems on CampaignContent {
+  /// Data for the cards of an items container.
+  List<ContentItem>? get items => _items[this];
+}
+
 Variables _variablesFromJson(Map<String, dynamic>? json) =>
     json == null ? Variables() : Variables.fromJson(json);
+
+List<ContentItem>? _parseItems(Object? items) => items == null
+    ? null
+    : parseResponseEntries(
+        items is List ? items : const [],
+        ContentItem.fromJson,
+        unit: 'item',
+      );
 
 List<Event>? _parseContentEvents(List<dynamic>? events) => events == null
     ? null

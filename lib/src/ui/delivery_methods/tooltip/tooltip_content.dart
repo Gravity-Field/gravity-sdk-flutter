@@ -11,6 +11,7 @@ import '../../../models/internal/campaign_content.dart';
 import '../../../models/internal/element.dart' as model;
 import '../../../models/internal/tooltip_config.dart';
 import '../../../models/internal/tooltip_positioning.dart';
+import '../../../utils/content_renderability.dart';
 import '../../../utils/on_click_handler.dart';
 import '../../anchor/anchor_registry.dart';
 import '../../widgets/gravity_elements_column.dart';
@@ -69,6 +70,8 @@ class TooltipContent extends StatefulWidget {
               model.ElementType.optionSelect => false,
               model.ElementType.productsContainer =>
                 content.products?.slots?.isNotEmpty ?? false,
+              model.ElementType.itemsContainer =>
+                hasRenderableItems(content, element),
               model.ElementType.webview => true,
               _ => element.style != null,
             },
@@ -251,6 +254,13 @@ class _TooltipContentState extends State<TooltipContent>
     });
   }
 
+  static bool _isClickable(model.Element element) {
+    final card = element.itemCard?.template;
+    return element.onClick != null ||
+        card?.frameUI?.container.onClick != null ||
+        (card?.elements.any((child) => child.onClick != null) ?? false);
+  }
+
   Widget _body() {
     final style = widget.content.variables.frameUI?.container.style;
     final padding = style?.padding;
@@ -260,7 +270,7 @@ class _TooltipContentState extends State<TooltipContent>
       onTap:
           TooltipContent.renderableElements(
             widget.content,
-          ).any((e) => e.onClick != null)
+          ).any(_isClickable)
           ? null
           : widget.onDismiss,
       child: Material(

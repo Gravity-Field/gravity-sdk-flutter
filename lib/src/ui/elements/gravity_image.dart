@@ -20,8 +20,10 @@ class GravityImageWidget extends StatelessWidget {
     final layoutWidth = style.layoutWidth;
     final onClick = element.onClick;
 
-    Widget outputWidget = Image.network(
-      element.src ?? '',
+    // An item may have no picture: keep the frame, request nothing.
+    final src = element.src;
+    Widget outputWidget = src == null ? const RawImage() : Image.network(
+      src,
       fit: style.fit ?? BoxFit.cover,
       loadingBuilder: (context, child, loadingProgress) {
         if (loadingProgress == null) return child;

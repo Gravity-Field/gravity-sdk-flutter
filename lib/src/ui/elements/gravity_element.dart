@@ -5,9 +5,12 @@ import 'package:gravity_sdk/src/models/internal/campaign_content.dart';
 
 import '../../models/external/campaign.dart';
 import '../../models/internal/element.dart';
+import '../../models/internal/item_card.dart';
 import '../../models/internal/products.dart';
+import '../../models/internal/style.dart';
 import 'gravity_button.dart';
 import 'gravity_image.dart';
+import 'gravity_items_container.dart';
 import 'gravity_option_select.dart';
 import 'gravity_products_container.dart';
 import 'gravity_text.dart';
@@ -24,6 +27,10 @@ class GravityElement {
   final bool formsEnabled;
   final bool enabled;
 
+  /// When set, texts and image sources are keys of [ContentItem.values].
+  final ContentItem? item;
+  final bool inItemCard;
+
   GravityElement({
     required this.content,
     required this.campaign,
@@ -33,20 +40,26 @@ class GravityElement {
     this.session,
     this.formsEnabled = false,
     this.enabled = true,
+    this.item,
+    this.inItemCard = false,
   });
 
   Widget getWidget() {
     switch (element.type) {
       case ElementType.image:
         return GravityImageWidget(
-          element: element,
+          element: _boundElement,
           onClickCallback: onClickCallback,
         );
       case ElementType.text:
-        return GravityText(element: element, onClickCallback: onClickCallback);
+        return GravityText(
+          element: _boundElement,
+          wrapByDefault: inItemCard,
+          onClickCallback: onClickCallback,
+        );
       case ElementType.button:
         return GravityButton(
-          element: element,
+          element: _boundElement,
           enabled: enabled,
           onClickCallback: onClickCallback,
         );
@@ -63,6 +76,13 @@ class GravityElement {
           campaign: campaign,
           content: content,
         );
+      case ElementType.itemsContainer:
+        return GravityItemsContainer(
+          element: element,
+          content: content,
+          campaign: campaign,
+          onClickCallback: onClickCallback,
+        );
       case ElementType.webview:
         return GravityWebView(element: element);
       case ElementType.optionSelect:
@@ -78,5 +98,17 @@ class GravityElement {
       case ElementType.unknown:
         return SizedBox.shrink();
     }
+  }
+
+  Element get _boundElement {
+    final values = item?.values;
+    if (values == null) return element;
+    return Element(
+      type: element.type,
+      text: values[element.text],
+      src: values[element.src],
+      style: element.style ?? Style(),
+      onClick: element.onClick,
+    );
   }
 }

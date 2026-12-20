@@ -28,6 +28,7 @@ const _$ElementTypeEnumMap = {
   ElementType.button: 'button',
   ElementType.spacer: 'spacer',
   ElementType.productsContainer: 'products-container',
+  ElementType.itemsContainer: 'items-container',
   ElementType.webview: 'webview',
   ElementType.optionSelect: 'option-select',
   ElementType.textInput: 'text-input',

@@ -27,6 +27,10 @@ class OnClick {
   @JsonKey(includeFromJson: false, includeToJson: false)
   final FormRoute? defaultRoute;
 
+  /// The content item an `open_step` step is shown for.
+  @JsonKey(fromJson: _itemIdFromJson)
+  final String? itemId;
+
   OnClick({
     required this.action,
     this.copyData,
@@ -38,7 +42,23 @@ class OnClick {
     this.event,
     this.routes,
     this.defaultRoute,
+    this.itemId,
   });
+
+  /// The same action for the item with this [itemId].
+  OnClick withItemId(String itemId) => OnClick(
+    action: action,
+    copyData: copyData,
+    step: step,
+    url: url,
+    deeplink: deeplink,
+    type: type,
+    closeOnClick: closeOnClick,
+    event: event,
+    routes: routes,
+    defaultRoute: defaultRoute,
+    itemId: itemId,
+  );
 
   factory OnClick.fromJson(Map<String, dynamic> json) {
     if (json['action'] == 'submit_form') {
@@ -103,3 +123,5 @@ class OnClick {
     return result;
   }
 }
+
+String? _itemIdFromJson(Object? value) => value is String ? value : null;

@@ -8,7 +8,16 @@ class GravityText extends StatelessWidget {
   final Element element;
   final Function(OnClick onClick)? onClickCallback;
 
-  const GravityText({super.key, required this.element, this.onClickCallback});
+  /// Whether a text without a configured `layoutWidth` takes only its own
+  /// width, so that its parent can align it.
+  final bool wrapByDefault;
+
+  const GravityText({
+    super.key,
+    required this.element,
+    this.onClickCallback,
+    this.wrapByDefault = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -29,7 +38,10 @@ class GravityText extends StatelessWidget {
     Widget outputWidget = textWidget;
 
     outputWidget = SizedBox(
-      width: style.layoutWidth == GravityLayoutWidth.wrapContent ? null : double.infinity,
+      width:
+          style.layoutWidth == GravityLayoutWidth.wrapContent || (wrapByDefault && style.layoutWidth == null)
+          ? null
+          : double.infinity,
       child: outputWidget,
     );
 

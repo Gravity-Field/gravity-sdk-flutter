@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart' hide Action, Element;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gravity_sdk/gravity_sdk.dart';
+import 'package:gravity_sdk/src/ui/elements/gravity_image.dart';
 import 'package:gravity_sdk/src/ui/widgets/gravity_elements_column.dart';
 
 void main() {
@@ -32,7 +33,7 @@ void main() {
         if (type == 'image') {
           // The image has no source, so only loading it may fail, not the build.
           expect(tester.takeException(), isNot(isA<TypeError>()));
-          expect(find.byType(Image), findsOneWidget);
+          expect(find.byType(GravityImageWidget), findsOneWidget);
         } else {
           expect(tester.takeException(), isNull);
           expect(find.text('Label'), findsOneWidget);

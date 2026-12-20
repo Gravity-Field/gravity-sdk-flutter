@@ -5,6 +5,7 @@ import 'package:gravity_sdk/src/ui/widgets/modal_appearance.dart';
 import 'package:gravity_sdk/src/utils/modal_impression.dart';
 
 import '../../../models/external/campaign.dart';
+import '../../../models/internal/item_card.dart';
 import '../../../models/actions/action.dart';
 import '../../../models/internal/campaign_content.dart';
 import '../../../utils/content_events_service.dart';
@@ -17,6 +18,7 @@ class ModalContent extends StatefulWidget {
   final Campaign campaign;
   final FormSession? session;
   final ModalImpression? impression;
+  final ContentItem? item;
 
   const ModalContent({
     super.key,
@@ -24,6 +26,7 @@ class ModalContent extends StatefulWidget {
     required this.campaign,
     this.session,
     this.impression,
+    this.item,
   });
 
   @override
@@ -108,6 +111,7 @@ class _ModalContentState extends State<ModalContent> {
                   content: widget.content,
                   campaign: widget.campaign,
                   products: products,
+                  item: widget.item,
                   session: widget.session,
                   formsEnabled: true,
                   mainAxisSize: MainAxisSize.min,

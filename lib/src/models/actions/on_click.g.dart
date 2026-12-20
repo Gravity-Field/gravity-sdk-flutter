@@ -20,6 +20,7 @@ OnClick _$OnClickFromJson(Map<String, dynamic> json) => OnClick(
       ? FollowUrlType.browser
       : decodeFollowUrlType(json['type']),
   closeOnClick: json['closeOnClick'] as bool? ?? true,
+  itemId: _itemIdFromJson(json['itemId']),
 );
 
 const _$ActionEnumMap = {
