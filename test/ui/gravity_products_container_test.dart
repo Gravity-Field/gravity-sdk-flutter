@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart' hide Element;
+import 'package:flutter/material.dart' hide Action, Element;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gravity_sdk/gravity_sdk.dart';
 import 'package:gravity_sdk/src/models/internal/product_container_type.dart';
@@ -34,12 +34,13 @@ Widget _subject({
   bool nullSlotIds = false,
   List<String?>? slotIds,
   ModalImpression? opening,
+  bool scrolls = false,
 }) {
   final products = Products(
     strategyId: 'strategy',
     fallback: false,
     slots: List.generate(
-      4,
+      slotIds?.length ?? 4,
       (index) => Slot(
         item: const {},
         fallback: false,
@@ -95,6 +96,7 @@ Widget _subject({
             }),
             content: content,
             );
+            if (scrolls) return SingleChildScrollView(child: container);
             return opening == null ? container : ModalImpressionScope(
               impression: opening, child: container,
             );
@@ -273,6 +275,105 @@ void main() {
       },
     );
   }
+
+  testWidgets('row without a height takes the height of its products', (tester) async {
+    await tester.pumpWidget(
+      _subject(size: null, type: ProductContainerType.row, scrolls: true),
+    );
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byType(GravityProductsContainer)), const Size(320, 40));
+    // The 320 wide row is centered on the 800 wide screen.
+    expect(tester.getRect(find.byKey(const ValueKey('card-0'))), const Rect.fromLTWH(240 + 16, 0, 64, 40));
+    expect(tester.getRect(find.byKey(const ValueKey('card-1'))), const Rect.fromLTWH(240 + 88, 0, 64, 40));
+  });
+
+  testWidgets('row without a height counts products from half visibility', (tester) async {
+    final impressions = <ProductImpressionEvent>[];
+    GravitySDK.instance.gravityEventCallback = (event) {
+      if (event is ProductImpressionEvent) impressions.add(event);
+    };
+    addTearDown(() => GravitySDK.instance.gravityEventCallback = null);
+    Future<void> show(double width) async {
+      await tester.pumpWidget(
+        _subject(size: null, type: ProductContainerType.row, scrolls: true, tracking: true, width: width),
+      );
+      await tester.pump();
+    }
+
+    // The second product spans 88..152.
+    await show(119);
+    expect(tester.takeException(), isNull);
+    expect(impressions.map((event) => event.slot.slotId), ['0']);
+    await show(120);
+    expect(impressions.map((event) => event.slot.slotId), ['0', '1']);
+    await tester.drag(find.byKey(const ValueKey('card-0')), const Offset(-400, 0));
+    await tester.pumpAndSettle();
+    expect(impressions.map((event) => event.slot.slotId), containsAll(['0', '1', '3']));
+    expect(impressions.map((event) => event.slot.slotId).toSet(), hasLength(impressions.length));
+  });
+
+  for (final method in ['modal', 'bottom_sheet', 'full_screen']) {
+    testWidgets('$method shows a products row without a height', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('host'))));
+      GravitySDK.instance.openStep(
+        context: tester.element(find.text('host')),
+        onClick: OnClick(action: Action.openStep, step: 1),
+        currentContent: CampaignContent.fromJson({
+          'contentId': 'host',
+          'contentType': 'native',
+          'deliveryMethod': 'inline',
+        }),
+        campaign: Campaign.fromJson({
+          'payload': [
+            {
+              'campaignId': 'c',
+              'experienceId': 'e',
+              'variationId': 'v',
+              'decisionId': 'd',
+              'contents': [
+                {
+                  'contentId': 'window',
+                  'contentType': 'native',
+                  'deliveryMethod': method,
+                  'step': 1,
+                  'products': {
+                    'strategyId': 's',
+                    'fallback': false,
+                    'slots': [
+                      {'slotId': '0', 'strId': 0, 'fallback': false, 'item': <String, dynamic>{}},
+                    ],
+                  },
+                  'variables': {
+                    'elements': [
+                      {'type': 'products-container'},
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.byKey(const ValueKey('card-0'))), const Size(64, 40));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('row with a height builds only the products near the viewport', (tester) async {
+    await tester.pumpWidget(
+      _subject(
+        size: GravitySize(width: null, height: 72),
+        type: ProductContainerType.row,
+        scrolls: true,
+        slotIds: List.generate(100, (index) => '$index'),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('card-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-99'), skipOffstage: false), findsNothing);
+  });
 
   testWidgets('row still uses the configured container height', (tester) async {
     await tester.pumpWidget(

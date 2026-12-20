@@ -78,17 +78,40 @@ class _GravityProductsContainerState extends State<GravityProductsContainer> {
   }
 
   Widget _buildRowLayout(List<Slot> slots) {
+    final height = widget.element.style?.size?.height;
+    final padding = widget.element.style?.padding != null
+        ? EdgeInsets.only(
+            left: widget.element.style!.padding!.left,
+            right: widget.element.style!.padding!.right,
+            top: widget.element.style!.padding!.top,
+            bottom: widget.element.style!.padding!.bottom,
+          )
+        : const EdgeInsets.symmetric(horizontal: 16);
+
+    // A lazy list cannot size itself to products of unknown height.
+    if (height == null) {
+      return SizedBox(
+        width: double.infinity,
+        child: SingleChildScrollView(
+          padding: padding,
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final (index, slot) in slots.indexed) ...[
+                if (index > 0) const SizedBox(width: 8),
+                _buildProductItem(context, slot, index),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     return SizedBox(
-      height: widget.element.style?.size?.height,
+      height: height,
       child: ListView.separated(
-        padding: widget.element.style?.padding != null
-            ? EdgeInsets.only(
-                left: widget.element.style!.padding!.left,
-                right: widget.element.style!.padding!.right,
-                top: widget.element.style!.padding!.top,
-                bottom: widget.element.style!.padding!.bottom,
-              )
-            : const EdgeInsets.symmetric(horizontal: 16),
+        padding: padding,
         scrollDirection: Axis.horizontal,
         itemCount: slots.length,
         itemBuilder: (context, index) {
