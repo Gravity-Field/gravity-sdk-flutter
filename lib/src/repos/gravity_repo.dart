@@ -149,8 +149,12 @@ class GravityRepo {
           StackTrace? rejectionTrace;
           Object? retryError;
           StackTrace? retryTrace;
+          final unreachable = <String>{};
           for (var index = nextUrlIndex; index < urls.length; index++) {
             if (index < prefix || completed.contains(index)) continue;
+            final authority = Uri.tryParse(urls[index] as String)?.authority;
+            // The rest of a host that did not answer waits for the next attempt.
+            if (unreachable.contains(authority)) continue;
             // Never keep or restore a credential from disk. Recheck before
             // each URL because initialize() can change the key during a send.
             final apiKey = GravitySDK.instance.apiKey;
@@ -164,7 +168,11 @@ class GravityRepo {
               await _api.triggerEventUrl(urls[index] as String, deferred: true, apiKey: apiKey);
               hasDeliveredUrl = true;
             } catch (error, stackTrace) {
-              if (classifyError(error) != RetryClass.permanent) {
+              final retryClass = classifyError(error);
+              if (retryClass != RetryClass.permanent) {
+                if (retryClass == RetryClass.transient && authority != null) {
+                  unreachable.add(authority);
+                }
                 retryError ??= error;
                 retryTrace ??= stackTrace;
                 continue;

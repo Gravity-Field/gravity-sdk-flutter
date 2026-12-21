@@ -147,6 +147,37 @@ void main() {
     await repo.outbox.complete(entry.id, sentAt: DateTime.now(), isEvent: false);
   });
 
+  test('a host that does not answer is asked once per attempt', () async {
+    await sdk.initialize(apiKey: 'original', section: 'section');
+    final repo = GravityRepo.instance;
+    repo.outbox.didChangeAppLifecycleState(AppLifecycleState.paused);
+    received.clear();
+    loseResponse = true;
+    final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => other.close(force: true));
+    final reached = <String>[];
+    other.listen((request) async {
+      reached.add(request.uri.path);
+      await request.response.close();
+    });
+    final prefix = 'http://127.0.0.1:${server.port}';
+    await repo.queueModalImpression(
+      urls: ['$prefix/first', '$prefix/second', '$prefix/third', 'http://127.0.0.1:${other.port}/other', '$prefix/fourth'],
+      scope: 'section/user', campaignId: 'unreachable', user: null, section: 'section', apiKey: 'original',
+    );
+    expect(received, ['/first', '/second']);
+    expect(reached, ['/other']);
+    final store = OutboxStore(prefs: Prefs.forTesting());
+    await store.load();
+    final entry = store.snapshot().last;
+    await restoreDiskEntry(entry);
+    loseResponse = false;
+    await repo.sendOutboxEntry(entry);
+    expect(received, ['/first', '/second', '/second', '/third', '/fourth']);
+    expect(reached, ['/other']);
+    await repo.outbox.complete(entry.id, sentAt: DateTime.now(), isEvent: false);
+  });
+
   for (final mode in ['server', 'namespace', 'ambiguous']) {
     test('accepted URLs survive retry and reload; $mode', () async {
       final changeNamespace = mode == 'namespace';

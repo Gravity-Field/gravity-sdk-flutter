@@ -27,6 +27,7 @@ void main() {
   var contentDeliveryMethod = 'inline';
   Completer<void>? blockedVisible;
   var hostOnLoad = false;
+  var hostEvents = false;
   void report(ContentLoadEvent event) =>
       GravitySDK.instance.sendContentEngagement(
         ContentVisibleImpressionEngagement(event.content, event.campaign),
@@ -95,6 +96,7 @@ void main() {
                           ],
                           'onLoad': {'action': 'load'},
                           'onImpression': {'action': 'impression'},
+                          if (hostEvents) 'onClose': {'action': 'close'},
                           'onVisibleImpression': {
                             'action': 'visible_impression',
                           },
@@ -108,6 +110,16 @@ void main() {
                             'type': 'impression',
                             'urls': ['$prefix/imp'],
                           },
+                          if (hostEvents) ...[
+                            {
+                              'type': 'click',
+                              'urls': ['$prefix/click'],
+                            },
+                            {
+                              'type': 'close',
+                              'urls': ['$prefix/close'],
+                            },
+                          ],
                           {
                             'type': 'visible_impression',
                             'urls': [
@@ -179,6 +191,7 @@ void main() {
     contentDeliveryMethod = 'inline';
     blockedVisible = null;
     hostOnLoad = false;
+    hostEvents = false;
   });
 
   Future<void> drain(WidgetTester tester) async {
@@ -295,6 +308,52 @@ void main() {
         await finish(tester);
       },
     );
+  }
+
+  for (final dispose in [false, true]) {
+    testWidgets('host events of the same user are sent after dispose=$dispose', (tester) async {
+      hostEvents = true;
+      await mount(tester);
+      final event = events.whereType<ContentLoadEvent>().single;
+      final prefix = 'http://127.0.0.1:${server.port}';
+      final slot = Slot.fromJson({
+        'item': <String, dynamic>{},
+        'fallback': false,
+        'strId': 1,
+        'slotId': 'slot',
+        'events': [
+          {'type': 'click', 'urls': ['$prefix/product-click']},
+          {'type': 'visible_impression', 'urls': ['$prefix/product-visible']},
+        ],
+      });
+      void reportAll() {
+        final sdk = GravitySDK.instance;
+        sdk.sendContentEngagement(ContentImpressionEngagement(event.content, event.campaign));
+        sdk.sendContentEngagement(ContentClickEngagement(event.content, event.campaign));
+        sdk.sendContentEngagement(ContentCloseEngagement(event.content, event.campaign));
+        sdk.sendProductEngagement(ProductClickEngagement(slot, event.content, event.campaign));
+        sdk.sendProductEngagement(ProductVisibleImpressionEngagement(slot, event.content, event.campaign));
+      }
+
+      if (dispose) {
+        await finish(tester);
+      } else {
+        await mount(tester, location: '/two');
+      }
+      const expected = ['/click', '/close', '/imp', '/product-click', '/product-visible'];
+      tracking.clear();
+      reportAll();
+      await drain(tester);
+      expect(tracking..sort(), expected);
+      GravitySDK.instance.setUser('next-user-$dispose', 'next-session');
+      await drain(tester);
+      tracking.removeWhere((path) => path == '/load' || path == '/imp');
+      final before = tracking.length;
+      reportAll();
+      await drain(tester);
+      expect(tracking, hasLength(before), reason: 'another user must not inherit them');
+      await finish(tester);
+    });
   }
 
   testWidgets('two coalesced placements have independent claims', (

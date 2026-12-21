@@ -48,7 +48,11 @@ class ProductEventsService {
     required Campaign campaign,
     bool callbackTrackingEvent = true,
   }) {
-    if (!InlineContentOwner.isCurrent(content)) return;
+    // A host report stays valid for the same user after its placement reloads.
+    final accepted = callbackTrackingEvent
+        ? InlineContentOwner.isCurrent(content)
+        : InlineContentOwner.isSameIdentity(content);
+    if (!accepted) return;
     try {
       final event = slot.events?.firstWhereOrNull((event) => event.type == action);
 

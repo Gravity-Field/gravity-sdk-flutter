@@ -183,7 +183,7 @@ class ContentEventsService {
     required CampaignContent content,
     required Campaign campaign,
   }) {
-    if (!InlineContentOwner.isCurrent(content)) return;
+    if (!InlineContentOwner.isSameIdentity(content)) return;
     try {
       final event = content.events?.firstWhereOrNull(
         (event) => event.rawType == contentClickEventType,
@@ -227,13 +227,11 @@ class ContentEventsService {
     required Campaign campaign,
     bool callbackTrackingEvent = true,
   }) {
-    final manualVisibility =
-        !callbackTrackingEvent && action?.action == Action.visibleImpression;
-    if (manualVisibility
-        ? !InlineContentOwner.isSameIdentity(content)
-        : !InlineContentOwner.isCurrent(content)) {
-      return;
-    }
+    // A host report stays valid for the same user after its placement reloads.
+    final accepted = callbackTrackingEvent
+        ? InlineContentOwner.isCurrent(content)
+        : InlineContentOwner.isSameIdentity(content);
+    if (!accepted) return;
     try {
       if (action == null) return;
       // Unknown actions must not match unknown event types such as `click`.
