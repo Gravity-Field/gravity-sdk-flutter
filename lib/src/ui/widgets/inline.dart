@@ -111,6 +111,9 @@ class _GravityInlineWidgetState extends State<GravityInlineWidget> {
   void _loadContent() async {
     final revision = ++_loadRevision;
     final identityVersion = IdentityVersion.inlineCurrent;
+    final session = GravitySDK.instance.user?.ses;
+    // Without content for an earlier session, ask again for the current one.
+    void fail() => session == GravitySDK.instance.user?.ses ? _setFailureState() : _loadContent();
     try {
       final response = await loadInlineContent(
         placeholderId: widget.placeholderId,
@@ -131,25 +134,25 @@ class _GravityInlineWidgetState extends State<GravityInlineWidget> {
 
       final campaign = response.data.firstOrNull;
       if (campaign == null) {
-        _setFailureState();
+        fail();
         return;
       }
 
       final allContents = campaign.payload.expand((payload) => payload.contents).toList();
 
       if (allContents.isEmpty) {
-        _setFailureState();
+        fail();
         return;
       }
 
       final selectedContent = _selectContent(allContents);
       if (selectedContent == null) {
-        _setFailureState();
+        fail();
         return;
       }
 
       if (!_isContentValid(selectedContent)) {
-        _setFailureState();
+        fail();
         return;
       }
 
@@ -164,9 +167,9 @@ class _GravityInlineWidgetState extends State<GravityInlineWidget> {
       widget.onLoaded?.call();
     } catch (e, stackTrace) {
       if (!mounted || revision != _loadRevision) return;
-      // The request was made for a user who is gone by now; its failure
-      // says nothing about the content of the current one.
-      if (identityVersion != IdentityVersion.inlineCurrent) {
+      // The request was made for a user or session that is gone by now; its
+      // failure says nothing about the content of the current one.
+      if (identityVersion != IdentityVersion.inlineCurrent || session != GravitySDK.instance.user?.ses) {
         if (mounted) _loadContent();
         return;
       }

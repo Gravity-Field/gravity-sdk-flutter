@@ -420,10 +420,12 @@ class GravitySDK {
     if (previous?.custom != value?.custom ||
         previous?.ses != value?.ses ||
         previous?.uid != value?.uid) {
-      if (previous?.custom != value?.custom || previous?.uid != value?.uid) {
+      final userChanged = previous?.custom != value?.custom || previous?.uid != value?.uid;
+      if (userChanged) {
         SessionManager.instance.endQueuedAnonymousOwnership();
       }
-      IdentityVersion.bump();
+      // A new session of the same user keeps the loaded inline content.
+      IdentityVersion.bump(reloadInline: userChanged);
     }
   }
 

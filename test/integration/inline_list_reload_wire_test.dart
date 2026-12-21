@@ -20,6 +20,7 @@ void main() {
   final events = <TrackingEvent>[];
   final tracking = <String>[];
   Completer<void>? hold;
+  var failHeld = false;
   const page = PageContext(
     type: ContextType.other,
     data: [],
@@ -112,6 +113,13 @@ void main() {
       if (capturedHold != null) {
         hold = null;
         await capturedHold.future;
+        if (failHeld) {
+          failHeld = false;
+          request.response.statusCode = 500;
+          request.response.persistentConnection = false;
+          await request.response.close();
+          return;
+        }
       }
       final group = (body['data'] as List).single['group'];
       request.response.persistentConnection = false;
@@ -232,6 +240,39 @@ void main() {
     expect(requests, hasLength(1));
     expect(tester.widget<InlineContent>(find.byType(InlineContent).first).content, same(original));
     expect(impressions(), count);
+    await finish(tester);
+  });
+
+  testWidgets('new session of the same user retains loaded inline list and impressions', (tester) async {
+    cleanup(tester);
+    GravitySDK.instance.setUser('list-user', 'first-session');
+    await mount(tester);
+    await drive(tester, () => shown(tester) != null);
+    final original = tester.widget<InlineContent>(find.byType(InlineContent).first).content;
+    final count = impressions();
+    GravitySDK.instance.setUser('list-user', 'second-session');
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(requests, hasLength(1));
+    expect(tester.widget<InlineContent>(find.byType(InlineContent).first).content, same(original));
+    expect(impressions(), count);
+    await finish(tester);
+  });
+
+  testWidgets('a failed list load of the previous session is repeated for the new one', (tester) async {
+    cleanup(tester);
+    GravitySDK.instance.setUser('list-user', 'first-session');
+    final release = hold = Completer<void>();
+    failHeld = true;
+    await mount(tester);
+    await drive(tester, () => requests.length == 1);
+    GravitySDK.instance.setUser('list-user', 'second-session');
+    release.complete();
+    await drive(tester, () => shown(tester) != null);
+    expect(requests, hasLength(2));
+    expect(requests.last['user']['ses'], 'second-session');
     await finish(tester);
   });
 

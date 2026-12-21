@@ -10,8 +10,8 @@ class IdentityVersion {
 
   static int get current => _current;
 
-  // An identical initialize still retires pending modal work, but does not
-  // change the identity/configuration of inline content.
+  // An identical initialize or a new session of the same user still retires
+  // pending modal work, but does not change the owner of inline content.
   static int _inlineCurrent = 0;
   static int get inlineCurrent => _inlineCurrent;
 

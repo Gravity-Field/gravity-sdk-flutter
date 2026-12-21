@@ -281,6 +281,70 @@ void main() {
     expect(events.whereType<ContentLoadEvent>(), hasLength(loads));
   });
 
+  testWidgets('new session of the same user retains loaded inline and impressions', (tester) async {
+    cleanup(tester);
+    userContent = true;
+    await mount(tester, rules('A'));
+    await drive(tester, () => loaded == 1);
+    final original = tester.widget<InlineContent>(find.byType(InlineContent)).content;
+    final impressions = events.whereType<ContentImpressionEvent>().length;
+    GravitySDK.instance.setUser('inline-user', 'second-session');
+    await tester.pump();
+    await tester.runAsync(() => GravitySDK.instance.initialize(apiKey: 'inline', section: 'inline', gravityEventCallback: events.add));
+    GravitySDK.instance.setUser('inline-user', 'third-session');
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(bodies, hasLength(1));
+    expect(loaded, 1);
+    expect(tester.widget<InlineContent>(find.byType(InlineContent)).content, same(original));
+    expect(events.whereType<ContentImpressionEvent>(), hasLength(impressions));
+    GravitySDK.instance.setUser('next-user', 'third-session');
+    await drive(tester, () => loaded == 2);
+    expect(shown(tester), 'inline-next-user');
+    expect(bodies, hasLength(2));
+  });
+
+  testWidgets('new session of the same user during a load still shows the content', (tester) async {
+    cleanup(tester);
+    userContent = true;
+    await mount(tester, rules('A'));
+    GravitySDK.instance.setUser('inline-user', 'second-session');
+    await drive(tester, () => loaded == 1);
+    expect(shown(tester), 'inline-inline-user');
+    expect(bodies, hasLength(1), reason: 'the answer for the same user is used');
+  });
+
+  testWidgets('initialize on every load event does not repeat an unmatched load', (tester) async {
+    cleanup(tester);
+    void onEvent(TrackingEvent event) {
+      if (event is ContentLoadEvent) {
+        GravitySDK.instance.initialize(apiKey: 'inline', section: 'inline', gravityEventCallback: onEvent);
+      }
+    }
+    addTearDown(() => GravitySDK.instance.initialize(apiKey: 'inline', section: 'inline', gravityEventCallback: events.add));
+    await tester.runAsync(() => GravitySDK.instance.initialize(apiKey: 'inline', section: 'inline', gravityEventCallback: onEvent));
+    await mount(tester, rules('A'), placeholderId: 'missing');
+    for (var i = 0; i < 40; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(bodies, hasLength(1));
+  });
+
+  testWidgets('a failed load of the previous session is repeated for the new one', (tester) async {
+    cleanup(tester);
+    holdFirst = failFirst = true;
+    await mount(tester, rules('A'));
+    await drive(tester, () => held != null);
+    GravitySDK.instance.setUser('inline-user', 'second-session');
+    held!.complete();
+    await drive(tester, () => loaded == 1);
+    expect(bodies, hasLength(2));
+    expect(bodies.last['user']['ses'], 'second-session');
+  });
+
   testWidgets('setUser during sibling build safely reloads inline', (tester) async {
     cleanup(tester);
     userContent = true;

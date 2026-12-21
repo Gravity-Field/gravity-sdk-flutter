@@ -107,6 +107,9 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
   void _loadContent() async {
     final revision = ++_loadRevision;
     final identityVersion = IdentityVersion.inlineCurrent;
+    final session = GravitySDK.instance.user?.ses;
+    // Without content for an earlier session, ask again for the current one.
+    void fail() => session == GravitySDK.instance.user?.ses ? _setFailureState() : _loadContent();
     try {
       final response = await loadInlineContent(
         group: widget.group,
@@ -138,7 +141,7 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
       }
 
       if (loadedItems.isEmpty) {
-        _setFailureState();
+        fail();
         return;
       }
 
@@ -158,9 +161,9 @@ class _GravityInlineListWidgetState extends State<GravityInlineListWidget> {
       });
     } catch (e, stackTrace) {
       if (!mounted || revision != _loadRevision) return;
-      // The request was made for a user who is gone by now; its failure
-      // says nothing about the content of the current one.
-      if (identityVersion != IdentityVersion.inlineCurrent) {
+      // The request was made for a user or session that is gone by now; its
+      // failure says nothing about the content of the current one.
+      if (identityVersion != IdentityVersion.inlineCurrent || session != GravitySDK.instance.user?.ses) {
         if (mounted) _loadContent();
         return;
       }
