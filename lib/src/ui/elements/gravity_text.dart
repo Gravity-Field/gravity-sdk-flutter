@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart' hide Element;
 
+import '../../gravity_sdk.dart';
 import '../../models/actions/on_click.dart';
 import '../../models/internal/element.dart';
 import '../../models/internal/style.dart';
@@ -33,7 +34,12 @@ class GravityText extends StatelessWidget {
     final textWidget = Text(
       element.text ?? '',
       textAlign: textAlign,
-      style: TextStyle(color: style.textColor, fontSize: style.fontSize, fontWeight: style.fontWeight),
+      style: TextStyle(
+        color: style.textColor,
+        fontSize: style.fontSize,
+        fontWeight: style.fontWeight,
+        fontFamily: GravitySDK.instance.uiSettings?.fontFamily,
+      ),
     );
     Widget outputWidget = textWidget;
 

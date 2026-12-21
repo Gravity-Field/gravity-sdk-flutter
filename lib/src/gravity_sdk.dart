@@ -33,9 +33,11 @@ import 'models/external/page_context.dart';
 import 'models/external/product_engagement.dart';
 import 'models/external/tracking_event.dart';
 import 'models/external/trigger_event.dart';
+import 'models/external/ui_settings.dart';
 import 'models/external/user.dart';
 import 'models/internal/campaign_content.dart';
 import 'models/internal/item_card.dart';
+import 'models/internal/slot.dart';
 import 'models/internal/tooltip_config.dart';
 import 'repos/gravity_repo.dart';
 import 'settings/product_widget_builder.dart';
@@ -59,6 +61,10 @@ typedef GravityEventCallback = void Function(TrackingEvent event);
 typedef GravityContentCallback =
     void Function(GravityDataResponse<ContentResponse> response);
 
+/// Decides which products of a loaded campaign are kept; false removes the product.
+/// Called synchronously for every product while a response is parsed.
+typedef ProductFilter = bool Function(Slot slot);
+
 class GravitySDK {
   //init fields
   String apiKey = '';
@@ -66,6 +72,8 @@ class GravitySDK {
   ProductWidgetBuilder? productWidgetBuilder;
   GravityEventCallback? gravityEventCallback;
   GravityContentCallback? gravityContentCallback;
+  ProductFilter? productFilter;
+  UISettings? uiSettings;
 
   //other fields
   User? _user;
@@ -250,6 +258,8 @@ class GravitySDK {
     GravityEventCallback? gravityEventCallback,
     GravityContentCallback? gravityContentCallback,
     InAppPreparation? inAppPreparation,
+    ProductFilter? productFilter,
+    UISettings? uiSettings,
     LogLevel logLevel = LogLevel.info,
   }) async {
     offlineQueue.validate();
@@ -262,6 +272,8 @@ class GravitySDK {
     this.gravityEventCallback = gravityEventCallback;
     this.gravityContentCallback = gravityContentCallback;
     _inAppPreparation = inAppPreparation;
+    this.productFilter = productFilter;
+    this.uiSettings = uiSettings;
 
     LoggerManager.instance.configure(logLevel);
     IdentityVersion.bump(reloadInline: queueChanged);

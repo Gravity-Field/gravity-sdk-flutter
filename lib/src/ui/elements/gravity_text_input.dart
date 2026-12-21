@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart' hide Element;
 
 import '../../forms/form_session.dart';
+import '../../gravity_sdk.dart';
 import '../../models/internal/element.dart';
 import '../../models/internal/style.dart';
 
@@ -89,6 +90,7 @@ class _GravityTextInputState extends State<GravityTextInput> {
     final style = widget.element.style ?? Style();
     final textStyle = style.textStyle;
     final height = style.size?.height;
+    final fontFamily = GravitySDK.instance.uiSettings?.fontFamily;
     final border = OutlineInputBorder(
       borderRadius: BorderRadius.circular(style.cornerRadius ?? 0),
       borderSide: BorderSide.none,
@@ -108,12 +110,15 @@ class _GravityTextInputState extends State<GravityTextInput> {
         color: textStyle == null ? null : textStyle.color ?? Colors.black,
         fontSize: textStyle?.fontSize,
         fontWeight: textStyle?.fontWeight,
+        fontFamily: fontFamily,
       ),
       decoration: InputDecoration(
         hintText: widget.element.placeholder,
         helperText: widget.element.minLength == null
             ? null
             : minLengthHint(widget.element.minLength!),
+        // The hint takes the field's own style; the counter follows the helper.
+        helperStyle: fontFamily == null ? null : TextStyle(fontFamily: fontFamily),
         filled: style.backgroundColor != null,
         fillColor: style.backgroundColor,
         contentPadding: style.padding == null

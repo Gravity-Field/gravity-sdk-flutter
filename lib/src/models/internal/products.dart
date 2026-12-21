@@ -1,5 +1,6 @@
 import 'package:json_annotation/json_annotation.dart';
 
+import '../../gravity_sdk.dart';
 import '../../utils/response_parsing.dart';
 import 'slot.dart';
 
@@ -27,6 +28,9 @@ class Products {
   factory Products.fromJson(Map<String, dynamic> json) => _$ProductsFromJson(json);
 }
 
-List<Slot>? _parseSlots(List<dynamic>? slots) => slots == null
-    ? null
-    : parseResponseEntries(slots, Slot.fromJson, unit: 'product slot');
+List<Slot>? _parseSlots(List<dynamic>? slots) {
+  if (slots == null) return null;
+  final parsed = parseResponseEntries(slots, Slot.fromJson, unit: 'product slot');
+  final filter = GravitySDK.instance.productFilter;
+  return filter == null ? parsed : parsed.where(filter).toList();
+}

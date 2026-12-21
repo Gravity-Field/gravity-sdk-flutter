@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart' hide Action, Element;
 import 'package:gravity_sdk/src/models/actions/on_click.dart';
 
+import '../../gravity_sdk.dart';
 import '../../models/internal/element.dart';
 import '../../models/internal/style.dart';
 
@@ -78,6 +79,7 @@ class GravityButton extends StatelessWidget {
         style: TextStyle(
           fontSize: textStyle?.fontSize,
           fontWeight: textStyle?.fontWeight,
+          fontFamily: GravitySDK.instance.uiSettings?.fontFamily,
         ),
       ),
     );

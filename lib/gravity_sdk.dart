@@ -33,6 +33,7 @@ export 'src/models/external/rt_rule.dart';
 export 'src/models/external/rt_rule_condition.dart';
 export 'src/models/external/rt_rule_argument.dart';
 export 'src/models/external/user.dart';
+export 'src/models/external/ui_settings.dart';
 export 'src/models/internal/tooltip_config.dart';
 export 'src/ui/anchor/gravity_anchor.dart';
 
