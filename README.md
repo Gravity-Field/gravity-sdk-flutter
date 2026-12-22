@@ -15,6 +15,8 @@
 - [🔒 Блокировка показа (presentation lock)](#блокировка-показа-presentation-lock)
 - [🧩 Получение контента](#получение-контента)
 - [🖼️ Отображение контента](#отображение-контента)
+- [🛠️ Подготовка in-app перед показом](#подготовка-in-app-перед-показом)
+- [🚪 Закрытие in-app из приложения](#закрытие-in-app-из-приложения)
 - [🎨 ProductWidgetBuilder — кастомизация продуктов](#productwidgetbuilder--кастомизация-отображения-продуктов)
 - [📈 Взаимодействия (engagement)](#взаимодействия-engagement)
 - [❗ Обработка ошибок](#обработка-ошибок)
@@ -38,7 +40,7 @@
 
 ```yaml
 dependencies:
-  gravity_sdk: ^0.28.0
+  gravity_sdk: ^0.29.0
 ```
 
 Затем выполни команду:
@@ -82,6 +84,9 @@ Future<void> initialize({
   ProductWidgetBuilder? productWidgetBuilder,
   GravityEventCallback? gravityEventCallback,
   GravityContentCallback? gravityContentCallback,
+  InAppPreparation? inAppPreparation,
+  ProductFilter? productFilter,
+  UISettings? uiSettings,
   LogLevel logLevel = LogLevel.info,
 });
 ```
@@ -89,6 +94,9 @@ Future<void> initialize({
 - `productWidgetBuilder` — кастомная отрисовка карточек продуктов ([подробнее](#productwidgetbuilder--кастомизация-отображения-продуктов))
 - `gravityEventCallback` — колбэк событий SDK и действий пользователя ([подробнее](#обработка-колбэков))
 - `gravityContentCallback` — колбэк с сырым контентом кампании для headless-сценариев
+- `inAppPreparation` — подготовка in-app перед показом ([подробнее](#подготовка-in-app-перед-показом))
+- `productFilter` — фильтр товаров: SDK оставляет только те, для которых функция вернула `true`
+- `uiSettings` — шрифт текстов SDK, например `UISettings(fontFamily: 'Inter')`. Шрифт должен быть объявлен в `pubspec.yaml` приложения
 - `logLevel` — уровень логирования
 
 ## Логирование
@@ -103,7 +111,7 @@ await GravitySDK.instance.initialize(
 
 Уровни: `none` (отключено), `error`, `warn`, `info` (по умолчанию), `debug`.
 
-HTTP-запросы SDK пишутся в лог только в debug-сборке: запросы и ответы — на уровне `debug`, ошибки запросов — на уровне `error` (вместе с телом ответа сервера), поэтому видны и при уровне по умолчанию. Значение заголовка `Authorization` (API-ключ) в них всегда заменено на `*****`.
+HTTP-запросы SDK пишутся в лог только в debug-сборке: запросы и ответы — на уровне `debug`, ошибки запросов — на уровне `error`, поэтому видны и при уровне по умолчанию. В лог попадают метод, адрес без параметров и код ответа; тела запросов и ответов не пишутся. Если для запроса контента не нашлось кампании (ответ 404), это пишется на уровне `info`. Значение заголовка `Authorization` (API-ключ) всегда заменено на `*****`.
 
 ## Пользователь и настройки
 
@@ -303,11 +311,12 @@ GravitySDK.instance.setPresentationLockListener((locked) {
 GravitySDK.instance.setPresentationLockListener(null);
 ```
 
-Семантика (совпадает с iOS/Android SDK):
+Семантика:
 
 - пока блокировка активна, `trackView` и `triggerEvent` загружают и резолвят контент, но не показывают in-app UI — в лог пишется `Presentation is locked, skipped content for campaign <campaignId>`;
 - так как контент под блокировкой всё равно загружается (уходят запрос choose и события contentLoaded), серверные лимиты показов кампании (frequency cap, one-shot) расходуются даже без показа;
-- блокируется только автопоказ: `fetchAnchorContent` (в том числе автозагрузка через `GravityAnchor`), step-навигация уже открытого контента, `trackViewNoShow`/`triggerEventNoShow` и `getContentBy*` под блокировку не попадают;
+- запрос tooltip-кампании (`fetchAnchorContent`, в том числе автозагрузка через `GravityAnchor`) откладывается: SDK отправит его один раз после `unlockPresentation()`, когда якорь виден не меньше чем наполовину;
+- step-навигация уже открытого контента, `trackViewNoShow`/`triggerEventNoShow` и `getContentBy*` под блокировку не попадают;
 - уже открытый in-app контент при `lockPresentation()` не закрывается;
 - после `unlockPresentation()` показы снова разрешены для следующих `trackView`/`triggerEvent`; кампания, пропущенная во время блокировки, ретроактивно не показывается;
 - повторные вызовы lock/unlock безопасны; listener вызывается при каждом вызове;
@@ -425,7 +434,7 @@ final all = content.rawVariables;
 
 In-app контент (модальное окно, bottom sheet, полноэкранный режим, tooltip) SDK показывает **автоматически** из `trackView` / `triggerEvent` — формат задаётся настройками кампании на стороне Gravity. Многошаговые кампании (переходы между шагами по кнопкам) обрабатываются встроенным рендерером.
 
-Контент не показывается, если за время загрузки (включая задержку кампании) сменился пользователь (`setUser` с другим `custom`, `uid` или `ses`, в том числе первый `setUser` после старта, `resetUser`, `restoreUserId`, присваивание `user`) или экран, с которого вызван `trackView` / `triggerEvent` / `fetchAnchorContent`, перекрыт другим маршрутом; в лог пишется одна строка. Inline-виджеты в этом случае перезапрашивают контент для нового пользователя.
+Контент не показывается, если за время загрузки (включая задержку кампании) сменился пользователь (`setUser` с другим `custom`, `uid` или `ses`, в том числе первый `setUser` после старта, `resetUser`, `restoreUserId`, присваивание `user`) или экран, с которого вызван `trackView` / `triggerEvent` / `fetchAnchorContent`, перекрыт другим маршрутом; в лог пишется одна строка. Inline-виджеты при смене пользователя загружают контент заново, в том числе уже показанный; новая сессия того же пользователя (другой `ses`) их не перезагружает.
 
 In-app формы (например, опрос с оценкой приложения) тоже рендерятся автоматически: выбор оценки, текстовый ввод с ограничениями длины, условная видимость элементов в зависимости от ответов. Кнопка отправки неактивна, пока обязательные поля не заполнены; результат отправляется в Gravity без участия приложения. Отдельной обработки не требуется — кроме `FollowUrlEvent`, если кампания после отправки ведёт на внешнюю ссылку (например, в магазин приложений).
 
@@ -447,7 +456,7 @@ GravityInlineListWidget(
 );
 ```
 
-`GravityInlineWidget` дополнительно принимает `placeholderId`, `width`, `showLoading`, `loadingWidget`, `backgroundColor`, `onLoaded`, `rules`; `GravityInlineListWidget` — `showLoading`, `loadingWidget`, `showIndicator`, `indicatorActiveColor`, `indicatorInactiveColor`.
+`GravityInlineWidget` дополнительно принимает `placeholderId`, `width`, `showLoading`, `loadingWidget`, `backgroundColor`, `onLoaded`, `rules`; `GravityInlineListWidget` — `showLoading`, `loadingWidget`, `showIndicator`, `indicatorActiveColor`, `indicatorInactiveColor`, `rules`.
 
 ### Tooltip-кампании: GravityAnchor
 
@@ -478,9 +487,44 @@ await GravitySDK.instance.fetchAnchorContent(
 );
 ```
 
+## Подготовка in-app перед показом
+
+`inAppPreparation` вызывается перед показом модального окна, bottom sheet, полноэкранного окна, snackbar и тултипа. Обработчик получает контент и кампанию и возвращает:
+
+- тот же контент — кампания покажется без изменений;
+- изменённый контент, например с отобранными товарами;
+- `null` — кампания не покажется, при автопоказе SDK возьмёт следующую подходящую.
+
+```dart
+await GravitySDK.instance.initialize(
+  apiKey: 'api-key',
+  section: 'section',
+  inAppPreparation: InAppPreparation(
+    timeout: const Duration(seconds: 5), // значение по умолчанию
+    handler: (content, campaign) async {
+      if (campaign.selector != 'purchase-reviews') return content;
+      final available = await loadAvailableSkus();
+      return content.filteringProducts((slot) => available.contains(slot.item['sku']));
+    },
+  ),
+);
+```
+
+- Если обработчик завершился с ошибкой или не уложился в `timeout`, кампания пропускается. `timeout` должен быть больше нуля и не дольше часа, иначе SDK не покажет ни одну in-app кампанию.
+- `filteringProducts()` сохраняет порядок товаров и данные для статистики. Если товаров не осталось или в кампании их не было, возвращает `null`, поэтому вызывайте его только для кампаний с товарами.
+- Для inline-контента обработчик не вызывается.
+
+## Закрытие in-app из приложения
+
+```dart
+final bool closed = await GravitySDK.instance.dismissInApp(content.contentId);
+```
+
+Метод закрывает окно SDK с этим контентом: модальное окно, bottom sheet, полноэкранное окно, snackbar или тултип. Он возвращает `true`, когда окно закрылось, и `false`, если такого окна нет или оно уже закрывается. Inline-контент и экраны приложения не затрагиваются.
+
 ## ProductWidgetBuilder — кастомизация отображения продуктов
 
-Некоторые кампании содержат продукты (рекомендации, акции). Чтобы карточки товаров вписывались в стиль приложения, передайте свою реализацию `ProductWidgetBuilder` при инициализации; иначе используется `DefaultProductWidgetBuilder`.
+Некоторые кампании содержат продукты (рекомендации, акции). Чтобы карточки товаров вписывались в стиль приложения, передайте свою реализацию `ProductWidgetBuilder` при инициализации. Без неё товары не отображаются.
 
 ```dart
 class MyProductWidgetBuilder extends ProductWidgetBuilder {
