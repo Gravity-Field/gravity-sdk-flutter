@@ -651,9 +651,12 @@ void main() {
     await clean(tester);
   });
 
-  for (final method in ['modal', 'bottom_sheet', 'full_screen', 'snackbar']) {
+  for (final (method, close) in [
+    for (final method in ['modal', 'bottom_sheet', 'full_screen', 'snackbar'])
+      for (final close in [true, false]) (method, close),
+  ]) {
     testWidgets(
-      'every $method step prepares and skipped target keeps source usable',
+      'every $method step prepares and skipped target obeys closeOnClick=$close',
       (tester) async {
         var calls = 0;
         final pending = Completer<CampaignContent?>();
@@ -697,7 +700,7 @@ void main() {
           onClick: OnClick(
             action: Action.openStep,
             step: 2,
-            closeOnClick: true,
+            closeOnClick: close,
           ),
           currentContent: first,
           campaign: campaign,
@@ -715,11 +718,11 @@ void main() {
         expect(calls, 2);
         pending.complete(null);
         await tester.pumpAndSettle();
-        expect(find.text('first'), findsOneWidget);
+        expect(find.text('first'), close ? findsNothing : findsOneWidget);
         bool? dismissed;
         unawaited(sdk.dismissInApp('first').then((v) => dismissed = v));
         await tester.pumpAndSettle();
-        expect(dismissed, isTrue);
+        expect(dismissed, !close);
         await clean(tester);
       },
     );

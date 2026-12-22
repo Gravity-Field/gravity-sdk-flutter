@@ -76,7 +76,7 @@ abstract class SnackBarContent {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _pending--;
       try {
-        if (!context.mounted || impression?.valid == false) {
+        if (!context.mounted || impression?.canContinue == false) {
           impression?.closed();
           return;
         }
@@ -313,7 +313,11 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
 
     _controller.forward();
 
-    _dismissTimer = Timer(Duration(seconds: widget.durationSeconds), _dismiss);
+    final dismissal = _dismissal;
+    _dismissTimer = Timer(
+      Duration(seconds: widget.durationSeconds),
+      dismissal == null ? _dismiss : () => dismissal.expire(_dismiss),
+    );
   }
 
   void _contentPainted() {
@@ -329,7 +333,7 @@ class _SnackBarOverlayState extends State<_SnackBarOverlay>
 
   void _confirmAppearance() {
     if (!mounted || !_positivePaint || _controller.value <= 0 || _hasAppeared ||
-        _dismissing || _impression?.valid == false || _impression?.active == false) {
+        _dismissing || _impression?.canContinue == false || _impression?.active == false) {
       return;
     }
     _hasAppeared = true;

@@ -30,6 +30,9 @@ class InAppDismissal {
 
   VoidCallback? replacementFor(String contentId) => _presentations[contentId]?.onReplace;
 
+  /// Keeps the window past its display time until the returned callback runs.
+  VoidCallback? hold(String contentId) => _presentations[contentId]?._hold();
+
   bool isOpen(String contentId) {
     final handle = _presentations[contentId];
     return handle != null && !handle.closing && handle.isOpen();
@@ -50,4 +53,19 @@ class InAppDismissalHandle {
   final bool Function() isOpen;
   final Future<bool> Function() close;
   bool closing = false;
+  int _holds = 0;
+  VoidCallback? _expired;
+
+  VoidCallback _hold() {
+    _holds++;
+    return () {
+      if (--_holds > 0) return;
+      final expired = _expired;
+      _expired = null;
+      expired?.call();
+    };
+  }
+
+  /// The end of the display time is not a refusal: a step being prepared still opens.
+  void expire(VoidCallback close) => _holds > 0 ? _expired = close : close();
 }

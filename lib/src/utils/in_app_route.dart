@@ -42,12 +42,12 @@ class InAppRoute {
     return route != null && _closing[route] != null;
   }
 
+  /// A toast route of the app lies above the window without covering it.
   static bool canAct(BuildContext context) {
     if (!context.mounted) return false;
     final route = ModalRoute.of(context);
     return route != null &&
         _closing[route] == false &&
-        route.isCurrent &&
         route.isActive &&
         route.animation?.status != AnimationStatus.reverse;
   }

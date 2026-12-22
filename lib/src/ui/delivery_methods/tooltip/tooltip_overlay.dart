@@ -492,7 +492,7 @@ class _TooltipOpening extends PopEntry<Object?> {
   void _resumeTimer() {
     if (_remaining == null) return;
     _timerStarted = SchedulerBinding.instance.currentSystemFrameTimeStamp;
-    timer = Timer(_remaining!, () => close());
+    timer = Timer(_remaining!, () => handle!.expire(close));
   }
 
   void _visibility(bool value) {

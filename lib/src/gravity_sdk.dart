@@ -129,6 +129,7 @@ class GravitySDK {
 
   InAppPreparation? _inAppPreparation;
   bool Function()? _preparing;
+  bool _preparingStep = false;
 
   GravitySDK._() {
     IdentityVersion.addListener(() => _preparing = null);
@@ -148,31 +149,43 @@ class GravitySDK {
     Campaign campaign, {
     bool Function()? isCurrent,
     bool step = false,
+    bool delayed = false,
     VoidCallback? onPresentationLocked,
+    VoidCallback? onUnavailable,
     bool Function(CampaignContent)? isSuitable,
   }) async {
     final preparation = _inAppPreparation;
     if (preparation == null || !_isInApp(content)) return content;
     final tooltip = content.deliveryMethod == DeliveryMethod.tooltip && !step;
+    // A delayed campaign meets other in-apps, the lock and the screen when its time comes.
+    final takesSlot = !tooltip && !delayed;
     bool current() => context.mounted && isCurrent?.call() != false;
+    bool locked() => !step && !delayed && _isPresentationLocked;
     bool occupied(CampaignContent candidate) =>
         !step &&
+        !delayed &&
         candidate.deliveryMethod != DeliveryMethod.tooltip &&
         (ModalImpression.hasLivePresentation ||
             (candidate.deliveryMethod == DeliveryMethod.snackBar &&
                 SnackBarContent.isShowing));
+    // The step a user chose goes before a campaign still in preparation.
     if (!current() ||
-        (!tooltip && _preparing?.call() == true) ||
-        (!step && _isPresentationLocked) ||
+        (takesSlot &&
+            _preparing?.call() == true &&
+            (!step || _preparingStep)) ||
+        locked() ||
         occupied(content)) {
-      if (current() && !step && _isPresentationLocked) onPresentationLocked?.call();
+      if (current() && locked()) onPresentationLocked?.call();
       talker.info(
         'In-app preparation refused ${step ? "step" : "candidate"} ${content.contentId}',
       );
       return null;
     }
     final token = current;
-    if (!tooltip) _preparing = token;
+    if (takesSlot) {
+      _preparing = token;
+      _preparingStep = step;
+    }
     final identity = IdentityVersion.current;
     final invalidated = Completer<void>();
     void changed() {
@@ -186,23 +199,22 @@ class GravitySDK {
         campaign,
         invalidated: invalidated.future,
       );
-      if (result != null && current() && identity == IdentityVersion.current &&
-          !step && _isPresentationLocked) {
-        onPresentationLocked?.call();
-      }
-      if ((!tooltip && !identical(_preparing, token)) ||
-          identity != IdentityVersion.current ||
-          !current() ||
-          (!step && _isPresentationLocked) ||
-          result == null ||
-          occupied(result) ||
-          !_isInApp(result) ||
-          isSuitable?.call(result) == false ||
-          (step && result.deliveryMethod == DeliveryMethod.tooltip) ||
-          !isContentRenderable(
+      final owned =
+          current() &&
+          identity == IdentityVersion.current &&
+          (!takesSlot || identical(_preparing, token));
+      final available =
+          result != null &&
+          _isInApp(result) &&
+          isSuitable?.call(result) != false &&
+          !(step && result.deliveryMethod == DeliveryMethod.tooltip) &&
+          isContentRenderable(
             result,
             hasProductBuilder: productWidgetBuilder != null,
-          )) {
+          );
+      if (owned && result != null && locked()) onPresentationLocked?.call();
+      if (owned && !available) onUnavailable?.call();
+      if (!owned || !available || locked() || occupied(result)) {
         talker.info(
           'In-app preparation refused ${step ? "step" : "candidate"} ${content.contentId}',
         );
@@ -215,7 +227,7 @@ class GravitySDK {
     }
   }
 
-  Future<CampaignContent?> Function(CampaignContent, Campaign)?
+  Future<CampaignContent?> Function(CampaignContent, Campaign, CampaignId)?
   _candidatePreparation(
     BuildContext context,
     _PresentationTicket ticket,
@@ -225,8 +237,9 @@ class GravitySDK {
     Stopwatch preparationTime,
   ) {
     if (_inAppPreparation == null) return null;
-    return (content, campaign) async {
+    return (content, campaign, campaignId) async {
       final held = reservation();
+      final delayed = campaignId.delayTime > 0;
       if (held != null) _presentationGate.hold(held);
       preparationTime.start();
       try {
@@ -234,9 +247,10 @@ class GravitySDK {
           context,
           content,
           campaign,
+          delayed: delayed,
           isSuitable: (prepared) => !_requiresPlacement(prepared, campaign),
           isCurrent: () =>
-              ticket.isSameScreen(context) &&
+              (delayed || ticket.isSameScreen(context)) &&
               _presentationGate.isCurrent(request) &&
               held != null &&
               _presentationGate.owns(held),
@@ -1521,7 +1535,7 @@ class GravitySDK {
     bool Function()? canContinueFromEmpty,
     // NoShow callers render the returned root themselves.
     bool requireRenderableElements = false,
-    Future<CampaignContent?> Function(CampaignContent, Campaign)?
+    Future<CampaignContent?> Function(CampaignContent, Campaign, CampaignId)?
     prepareCandidate,
   }) async {
     final sorted = List.of(campaigns);
@@ -1554,7 +1568,7 @@ class GravitySDK {
           continue;
         }
         if (prepareCandidate != null && _isInApp(content)) {
-          final prepared = await prepareCandidate(content, campaign);
+          final prepared = await prepareCandidate(content, campaign, campaignId);
           if (prepared == null) {
             if (!canSkipEmpty()) return null;
             continue;
@@ -1737,7 +1751,6 @@ class GravitySDK {
     if (prepared == null &&
         _inAppPreparation != null &&
         _isInApp(stepContent)) {
-      final sourceRoute = ModalRoute.of(context);
       final sourceImpression =
           impression ?? ModalImpressionScope.maybeOf(context);
       final ticket = _PresentationTicket.take(context);
@@ -1750,20 +1763,28 @@ class GravitySDK {
               InAppDismissal.instance.isOpen(currentContent.contentId)) &&
           (InAppRoute.isOwned(context)
               ? InAppRoute.canAct(context)
-              : (sourceRoute?.isCurrent ?? true) &&
-                    sourceImpression?.closedBeforeAppearance != true &&
+              : sourceImpression?.closedBeforeAppearance != true &&
                     (currentContent.deliveryMethod != DeliveryMethod.snackBar ||
                         SnackBarContent.isShowing) &&
                     (currentContent.deliveryMethod != DeliveryMethod.tooltip ||
                         TooltipOverlay.isShowing));
+      final release = InAppDismissal.instance.hold(currentContent.contentId);
+      var unavailable = false;
       return _prepareInApp(
         context,
         stepContent,
         campaign,
         step: true,
+        onUnavailable: () => unavailable = true,
         isCurrent: current,
       ).then<void>((result) {
-        if (result == null || !context.mounted || !current()) return;
+        if (!context.mounted || !current()) return;
+        if (result == null) {
+          if (unavailable) {
+            unavailableStep('open_step: step ${onClick.step} was not prepared');
+          }
+          return;
+        }
         _openStep(
           context: context,
           onClick: onClick,
@@ -1774,7 +1795,7 @@ class GravitySDK {
           formEffect: formEffect,
           prepared: result,
         );
-      });
+      }).whenComplete(() => release?.call());
     }
 
     if (stepContent.deliveryMethod == DeliveryMethod.tooltip) {
@@ -1877,7 +1898,13 @@ class GravitySDK {
       case DeliveryMethod.modal:
       case DeliveryMethod.bottomSheet:
       case DeliveryMethod.fullScreen:
-        InAppRoute.close(context);
+        if (InAppRoute.isOwned(context)) {
+          InAppRoute.close(context);
+        } else {
+          // The app drew this content in a route of its own.
+          final navigator = Navigator.of(context);
+          if (navigator.canPop()) navigator.pop();
+        }
       case DeliveryMethod.tooltip:
         TooltipOverlay.dismiss(legacyStep: true);
       case DeliveryMethod.snackBar:
