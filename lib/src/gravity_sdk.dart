@@ -692,9 +692,10 @@ class GravitySDK {
           );
       if (root == null) return;
       final emptyOnPurpose =
-          isEmptyOnPurpose(root) &&
+          isEmptyOnPurpose(root, campaign) &&
           campaign.payload.first.campaignId == campaignIdObj.campaignId;
       final tracksAppearance =
+          emptyOnPurpose ||
           root.deliveryMethod == DeliveryMethod.modal ||
           root.deliveryMethod == DeliveryMethod.bottomSheet ||
           root.deliveryMethod == DeliveryMethod.fullScreen ||
@@ -1068,9 +1069,10 @@ class GravitySDK {
           );
       if (root == null) return;
       final emptyOnPurpose =
-          isEmptyOnPurpose(root) &&
+          isEmptyOnPurpose(root, campaign) &&
           campaign.payload.first.campaignId == campaignIdObj.campaignId;
       final tracksAppearance =
+          emptyOnPurpose ||
           root.deliveryMethod == DeliveryMethod.modal ||
           root.deliveryMethod == DeliveryMethod.bottomSheet ||
           root.deliveryMethod == DeliveryMethod.fullScreen ||
@@ -1580,7 +1582,7 @@ class GravitySDK {
         // Uses this opportunity as its window would; the app has nothing to
         // prepare.
         if (requireRenderableElements &&
-            isEmptyOnPurpose(content) &&
+            isEmptyOnPurpose(content, campaign) &&
             campaign.payload.first.campaignId == campaignId.campaignId) {
           return (result, campaignId);
         }
@@ -1965,6 +1967,7 @@ class GravitySDK {
         return false;
       }
       final tracksAppearance =
+          emptyOnPurpose ||
           content.deliveryMethod == DeliveryMethod.modal ||
           content.deliveryMethod == DeliveryMethod.bottomSheet ||
           content.deliveryMethod == DeliveryMethod.fullScreen ||

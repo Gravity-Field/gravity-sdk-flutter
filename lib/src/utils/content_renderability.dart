@@ -1,5 +1,6 @@
 import '../ui/delivery_methods/tooltip/tooltip_content.dart';
 import '../models/actions/action.dart';
+import '../models/external/campaign.dart';
 import '../models/internal/campaign_content.dart';
 import '../models/internal/delivery_type.dart';
 import '../models/internal/element.dart';
@@ -54,12 +55,18 @@ const _knownVariables = {
   'positioning',
 };
 
+/// A `custom.json` with nothing for the app to draw: blank or `{}`.
+final _emptyJson = RegExp(r'^\s*(\{\s*\}\s*)?$');
+
 final _emptyOnPurpose = Expando<bool>();
 
 /// An in-app the server left empty on purpose (an A/B control group): nothing
 /// is shown, but its impression counts.
-bool isEmptyOnPurpose(CampaignContent content) =>
-    _emptyOnPurpose[content] ?? false;
+bool isEmptyOnPurpose(CampaignContent content, Campaign campaign) =>
+    (_emptyOnPurpose[content] ?? false) &&
+    // Without a delivery method, a selector may mean an inline campaign.
+    (content.deliveryMethod != DeliveryMethod.unknown ||
+        campaign.selector == null);
 
 /// Decided while parsing: the [parsed] contents of a payload no longer show
 /// that `variables` was missing or that a damaged content was dropped.
@@ -68,15 +75,20 @@ void markEmptyOnPurpose(List<dynamic> raw, List<CampaignContent> parsed) {
   final content = parsed.single;
   final variables = content.variables;
   final image = variables.frameUI?.container.style?.backgroundImage;
+  final noVariables = raw.single['variables'] == null;
   _emptyOnPurpose[content] =
       content.step == null &&
-      const [
-        DeliveryMethod.modal,
-        DeliveryMethod.bottomSheet,
-        DeliveryMethod.fullScreen,
-        DeliveryMethod.snackBar,
-      ].contains(content.deliveryMethod) &&
-      raw.single['variables'] != null &&
+      (const [
+            DeliveryMethod.modal,
+            DeliveryMethod.bottomSheet,
+            DeliveryMethod.fullScreen,
+            DeliveryMethod.snackBar,
+          ].contains(content.deliveryMethod) ||
+          // A control group whose type was never chosen.
+          noVariables &&
+              raw.single['deliveryMethod'] == '' &&
+              content.placeholderId == null) &&
+      (!noVariables || _emptyJson.hasMatch(content.custom?.json ?? '')) &&
       variables.raw.keys.every(_knownVariables.contains) &&
       (variables.elements ?? const []).isEmpty &&
       // The app may draw the products or items itself.

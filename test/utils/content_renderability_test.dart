@@ -63,13 +63,27 @@ void main() {
   }
 
   group('empty on purpose', () {
+    bool campaignEmptyOnPurpose(
+      Map<String, Object?> variation,
+      String? selector,
+    ) {
+      final campaign = Campaign.fromJson({
+        'selector': selector,
+        'payload': [variation],
+      });
+      return campaign.payload.single.contents.any(
+        (content) => isEmptyOnPurpose(content, campaign),
+      );
+    }
+
     bool emptyOnPurpose(
       Map<String, Object?>? variables, {
       String method = 'bottom_sheet',
       int? step,
+      String? selector,
       List<Object?> urls = const ['http://127.0.0.1/shown'],
       Map<String, Object?> data = const {},
-    }) => CampaignVariation.fromJson({
+    }) => campaignEmptyOnPurpose({
       'campaignId': 'c',
       'experienceId': 'e',
       'variationId': 'v',
@@ -87,7 +101,7 @@ void main() {
           ...data,
         },
       ],
-    }).contents.any(isEmptyOnPurpose);
+    }, selector);
     Map<String, Object?> background(String? image) => {
       'frameUI': {
         'container': {
@@ -113,7 +127,6 @@ void main() {
       expect(emptyOnPurpose({}), isTrue);
       expect(emptyOnPurpose({'elements': null}), isTrue);
       expect(emptyOnPurpose({'elements': <Object?>[]}), isTrue);
-      expect(emptyOnPurpose(null), isFalse);
       for (final key in ['Elements', 'title', 'index']) {
         expect(emptyOnPurpose({key: null}), isFalse, reason: key);
       }
@@ -125,6 +138,53 @@ void main() {
         }),
         isFalse,
       );
+    });
+
+    test('without variables needs an empty custom json', () {
+      bool withCustom(Object? custom) =>
+          emptyOnPurpose(null, data: {'custom': custom});
+      expect(emptyOnPurpose(null), isTrue);
+      expect(emptyOnPurpose(null, data: {'variables': null}), isTrue);
+      expect(withCustom(null), isTrue);
+      expect(withCustom(<String, Object?>{}), isTrue);
+      for (final json in [null, '', ' \r\n', '{}', ' {\r\n\t} \n']) {
+        expect(withCustom({'json': json}), isTrue, reason: '$json');
+      }
+      for (final json in [
+        '{"a":1}', 'broken', '[]', 'null', '{', '{}{}', '{} x', //
+        <String, Object?>{},
+      ]) {
+        expect(withCustom({'json': json}), isFalse, reason: '$json');
+      }
+      expect(withCustom('{}'), isFalse);
+      for (final variables in ['', <Object?>[]]) {
+        expect(emptyOnPurpose(null, data: {'variables': variables}), isFalse);
+      }
+    });
+
+    test('without variables an empty delivery method is an in-app', () {
+      expect(
+        [
+          for (final method in [
+            'modal', 'bottom_sheet', 'full_screen', 'snackbar', '', //
+            ' ', 'unknown', 'inline', 'json', 'tooltip', 'future-method', null,
+          ])
+            if (emptyOnPurpose(null, data: {'deliveryMethod': method})) method,
+        ],
+        ['modal', 'bottom_sheet', 'full_screen', 'snackbar', ''],
+      );
+      expect(emptyOnPurpose({}, method: ''), isFalse);
+    });
+
+    test('a selector or a placeholder may mean inline', () {
+      for (final method in ['', 'modal']) {
+        final typed = method.isNotEmpty;
+        expect(emptyOnPurpose(null, method: method, selector: 's'), typed);
+        expect(
+          emptyOnPurpose(null, method: method, data: {'placeholderId': 'p'}),
+          typed,
+        );
+      }
     });
 
     test('needs a frame without a background image', () {

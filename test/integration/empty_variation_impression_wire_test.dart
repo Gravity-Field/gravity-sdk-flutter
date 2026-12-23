@@ -54,6 +54,51 @@ const _emptyShapes = <String, Map<String, Object?>>{
   },
 };
 
+/// A campaign as the server sends it; [content] is what differs.
+String _answer(String content, {String campaign = ''}) =>
+    '{$campaign"payload":[{"campaignId":"high","experienceId":"e",'
+    '"variationId":"v","decisionId":"d","testId":"t",'
+    '"contents":[{"contentId":"c1:h",$content,"events":['
+    '{"type":"visible_impression","urls":["/visible_impression/high"]},'
+    '{"type":"click","urls":["/click/high"]},'
+    '{"type":"follow_url","urls":["/click/high"]},'
+    '{"type":"follow_deeplink","urls":["/click/high"]},'
+    '{"type":"request_push","urls":["/click/high"]}]}]}]}';
+
+const _untyped = '"deliveryMethod":"","contentType":"native"';
+
+final _emptyAnswers = {
+  'without variables': _answer(
+    '"deliveryMethod":"bottom_sheet","contentType":"native",'
+    '"custom":{"json":"{}"}',
+  ),
+  'without a delivery method': _answer(_untyped),
+  'with an action only': _answer(
+    '"deliveryMethod":"bottom_sheet","contentType":"native",'
+    '"variables":{"onVisibleImpression":{"action":"visible_impression"}},'
+    r'"custom":{"json":"{\n  \"onVisibleImpression\": {\n    '
+    r'\"action\": \"visible_impression\"\n  }\n}"}',
+  ),
+};
+
+final _skippedAnswers = {
+  'content the app draws': _answer(
+    '"deliveryMethod":"modal","contentType":"banner",'
+    '"variables":{"custom":"json","color_name":"blue"},'
+    r'"custom":{"json":"{\r\n  \"custom\": \"json\",\r\n  '
+    r'\"color_name\": \"blue\"\r\n}"}',
+    campaign: '"selector":"s",',
+  ),
+  'an empty delivery method with a selector': _answer(
+    _untyped,
+    campaign: '"selector":"s",',
+  ),
+  'an empty delivery method with a placeholder': _answer(
+    '$_untyped,"placeholderId":"p"',
+  ),
+  'an absent delivery method': _answer('"contentType":"native"'),
+};
+
 Map<String, Object?> _text(String text) => {
   'frameUI': {
     'container': {'style': <String, Object?>{}},
@@ -90,6 +135,8 @@ void main() {
   Map<String, Object?> high = {};
   var answeredId = 'high';
   var otherContents = <Object?>[];
+  // Replaces the whole campaign "high"; its URLs have no host.
+  String? answered;
   Future<void> Function()? onChoose;
 
   List<Object?> eventsOf(String id) => [
@@ -143,7 +190,7 @@ void main() {
       final body =
           jsonDecode(await utf8.decoder.bind(request).join())
               as Map<String, dynamic>;
-      final Map<String, Object?> answer;
+      Map<String, Object?> answer;
       if (request.uri.path == '/choose') {
         final data = (body['data'] as List).single as Map<String, dynamic>;
         // An anchor asks by selector and gets the campaign "high".
@@ -176,6 +223,15 @@ void main() {
             },
           ],
         };
+        if (id == 'high' && answered != null) {
+          final local = answered!.replaceAll(
+            '["/',
+            '["http://127.0.0.1:${server.port}/',
+          );
+          answer = {
+            'data': [jsonDecode(local)],
+          };
+        }
       } else {
         var priority = campaigns.length;
         answer = {
@@ -217,6 +273,7 @@ void main() {
     high = {'variables': <String, Object?>{}};
     answeredId = 'high';
     otherContents = [];
+    answered = null;
     onChoose = null;
   });
 
@@ -334,6 +391,34 @@ void main() {
         ]);
         expect(callbacks, [if (loads) 'ContentLoadEvent']);
         expect(chosen, ['high'], reason: 'the opportunity is used');
+        expectNothingShown(tester);
+      });
+    }
+    for (final MapEntry(key: name, value: answer) in _emptyAnswers.entries) {
+      entryTest('$call counts a real empty answer $name once', (
+        tester,
+        context,
+      ) async {
+        answered = answer;
+        campaigns = ['high', 'low'];
+        await enter(tester, context, event: event);
+        expect(gets, ['/visible_impression/high']);
+        expect(callbacks, isEmpty);
+        expect(chosen, ['high'], reason: 'the opportunity is used');
+        expectNothingShown(tester);
+      });
+    }
+    for (final MapEntry(key: name, value: content) in {
+      'variables null': {'variables': null},
+      'variables missing': <String, Object?>{},
+    }.entries) {
+      entryTest('$call counts $name once', (tester, context) async {
+        high = content;
+        campaigns = ['high', 'low'];
+        await enter(tester, context, event: event);
+        expect(gets, ['/visible_impression/high']);
+        expect(callbacks, isEmpty);
+        expect(chosen, ['high']);
         expectNothingShown(tester);
       });
     }
@@ -573,14 +658,18 @@ void main() {
       );
     });
 
-    for (final other in ['bottom_sheet', 'modal', 'full_screen', 'snackbar']) {
-      entryTest('$call counts no empty $other while an in-app is open', (
+    for (final other in [
+      'bottom_sheet', 'modal', 'full_screen', 'snackbar', '', //
+    ]) {
+      final name = other.isEmpty ? 'untyped content' : other;
+      entryTest('$call counts no empty $name while an in-app is open', (
         tester,
         context,
       ) async {
         // A Navigator's own context is not covered by the open window, so the
         // window itself is all that is in the way.
         method = other;
+        if (other.isEmpty) high = {};
         campaigns = ['low'];
         final navigator = Navigator.of(context);
         await enter(tester, navigator.context);
@@ -637,21 +726,25 @@ void main() {
     }
   }
 
-  entryTest('an empty modal counts while a snackbar is open', (
-    tester,
-    context,
-  ) async {
-    campaigns = ['snackbar'];
-    await enter(tester, context);
-    expect(find.text('Snackbar content'), findsOneWidget);
+  for (final other in ['modal', '']) {
+    final name = other.isEmpty ? 'untyped content' : other;
+    entryTest('an empty $name counts while a snackbar is open', (
+      tester,
+      context,
+    ) async {
+      campaigns = ['snackbar'];
+      await enter(tester, context);
+      expect(find.text('Snackbar content'), findsOneWidget);
 
-    campaigns = ['high'];
-    method = 'modal';
-    await enter(tester, context, event: true);
-    expect(wrimps(), 1);
-    expect(find.text('Snackbar content'), findsOneWidget);
-    expect(routes.pushed, isEmpty);
-  });
+      campaigns = ['high'];
+      method = other;
+      if (other.isEmpty) high = {};
+      await enter(tester, context, event: true);
+      expect(wrimps(), 1);
+      expect(find.text('Snackbar content'), findsOneWidget);
+      expect(routes.pushed, isEmpty);
+    });
+  }
 
   // The renderability check takes a blank image for a real one.
   const blankImage = <String, Object?>{
@@ -698,9 +791,23 @@ void main() {
         ],
       },
     },
-    'variables null': {'variables': null},
-    'variables missing': {},
     'variables of a wrong type': {'variables': <Object?>[]},
+    for (final text in ['{"a":1}', 'broken', '[]'])
+      'custom json $text': {
+        'custom': {'json': text},
+      },
+    'no impression URL without variables': {
+      'events': [
+        {'type': 'visible_impression', 'urls': <Object?>[]},
+      ],
+    },
+    'an unknown delivery method without variables': {
+      'deliveryMethod': 'future-method',
+    },
+    'an empty delivery method with variables': {
+      'variables': <String, Object?>{},
+      'deliveryMethod': '',
+    },
     'an unknown key in variables': {
       'variables': {
         'blocks': [1],
@@ -761,6 +868,15 @@ void main() {
         context,
       ) async {
         high = content;
+        await expectSkipped(tester, context);
+      });
+    }
+    for (final MapEntry(key: name, value: answer) in _skippedAnswers.entries) {
+      entryTest('$call skips an answer with $name for the next campaign', (
+        tester,
+        context,
+      ) async {
+        answered = answer;
         await expectSkipped(tester, context);
       });
     }
