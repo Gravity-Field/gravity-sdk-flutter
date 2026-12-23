@@ -22,6 +22,7 @@ class ContentEventsService {
     required Campaign campaign,
     PresentationReservation? reservation,
     bool Function()? isValid,
+    bool notifiesApp = true,
   }) {
     final sdk = GravitySDK.instance;
     final identity = IdentityVersion.current;
@@ -91,9 +92,11 @@ class ContentEventsService {
             section: section,
             apiKey: apiKey,
             reservationToken: reservation?.token,
-            onEnqueued: () => sdk.gravityEventCallback?.call(
-              ContentVisibleImpressionEvent(content, campaign),
-            ),
+            onEnqueued: notifiesApp
+                ? () => sdk.gravityEventCallback?.call(
+                    ContentVisibleImpressionEvent(content, campaign),
+                  )
+                : null,
           );
         } catch (error, stackTrace) {
           ErrorReporter.instance.report(

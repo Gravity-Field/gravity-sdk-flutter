@@ -1,4 +1,5 @@
 import 'package:json_annotation/json_annotation.dart';
+import '../../utils/content_renderability.dart';
 import '../../utils/response_parsing.dart';
 import 'campaign_content.dart';
 
@@ -24,5 +25,12 @@ class CampaignVariation {
   factory CampaignVariation.fromJson(Map<String, dynamic> json) => _$CampaignVariationFromJson(json);
 }
 
-List<CampaignContent> _parseContents(List<dynamic> contents) =>
-    parseResponseEntries(contents, CampaignContent.fromJson, unit: 'content');
+List<CampaignContent> _parseContents(List<dynamic> contents) {
+  final parsed = parseResponseEntries(
+    contents,
+    CampaignContent.fromJson,
+    unit: 'content',
+  );
+  markEmptyOnPurpose(contents, parsed);
+  return parsed;
+}

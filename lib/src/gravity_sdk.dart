@@ -691,6 +691,9 @@ class GravitySDK {
             campaign.payload.firstOrNull?.contents ?? const [],
           );
       if (root == null) return;
+      final emptyOnPurpose =
+          isEmptyOnPurpose(root) &&
+          campaign.payload.first.campaignId == campaignIdObj.campaignId;
       final tracksAppearance =
           root.deliveryMethod == DeliveryMethod.modal ||
           root.deliveryMethod == DeliveryMethod.bottomSheet ||
@@ -704,6 +707,7 @@ class GravitySDK {
               reservation: reservation,
               isValid: () =>
                   ticket.isSameUser && _presentationGate.owns(reservation!),
+              notifiesApp: !emptyOnPurpose,
             )
           : null;
       handedOff = tracksAppearance;
@@ -715,6 +719,7 @@ class GravitySDK {
         anchorOwner: campaign.selector == null ? null : AnchorRegistry.instance.requestOwner(campaign.selector!, context),
         pageContext: pageContext,
         impression: impression,
+        emptyOnPurpose: emptyOnPurpose,
       );
     } catch (e, stackTrace) {
       _reportError(e, stackTrace, section: 'GravitySDK.trackView');
@@ -1062,6 +1067,9 @@ class GravitySDK {
             campaign.payload.firstOrNull?.contents ?? const [],
           );
       if (root == null) return;
+      final emptyOnPurpose =
+          isEmptyOnPurpose(root) &&
+          campaign.payload.first.campaignId == campaignIdObj.campaignId;
       final tracksAppearance =
           root.deliveryMethod == DeliveryMethod.modal ||
           root.deliveryMethod == DeliveryMethod.bottomSheet ||
@@ -1075,6 +1083,7 @@ class GravitySDK {
               reservation: reservation,
               isValid: () =>
                   ticket.isSameUser && _presentationGate.owns(reservation!),
+              notifiesApp: !emptyOnPurpose,
             )
           : null;
       handedOff = tracksAppearance;
@@ -1086,6 +1095,7 @@ class GravitySDK {
         anchorOwner: campaign.selector == null ? null : AnchorRegistry.instance.requestOwner(campaign.selector!, context),
         pageContext: pageContext,
         impression: impression,
+        emptyOnPurpose: emptyOnPurpose,
       );
     } catch (e, stackTrace) {
       _reportError(e, stackTrace, section: 'GravitySDK.triggerEvent');
@@ -1567,6 +1577,13 @@ class GravitySDK {
           if (!canSkipEmpty()) return null;
           continue;
         }
+        // Uses this opportunity as its window would; the app has nothing to
+        // prepare.
+        if (requireRenderableElements &&
+            isEmptyOnPurpose(content) &&
+            campaign.payload.first.campaignId == campaignId.campaignId) {
+          return (result, campaignId);
+        }
         if (prepareCandidate != null && _isInApp(content)) {
           final prepared = await prepareCandidate(content, campaign, campaignId);
           if (prepared == null) {
@@ -1925,6 +1942,7 @@ class GravitySDK {
     FormSession? session,
     ModalImpression? impression,
     bool isAnchorRequest = false,
+    bool emptyOnPurpose = false,
     ContentItem? item,
   }) {
     try {
@@ -1934,10 +1952,11 @@ class GravitySDK {
         return false;
       }
       impression?.endStepTransition();
-      if (!isContentRenderable(
-        content,
-        hasProductBuilder: productWidgetBuilder != null,
-      )) {
+      if (!emptyOnPurpose &&
+          !isContentRenderable(
+            content,
+            hasProductBuilder: productWidgetBuilder != null,
+          )) {
         impression?.closed();
         return false;
       }
@@ -1980,6 +1999,12 @@ class GravitySDK {
           impression?.closed();
           return false;
         }
+      }
+      if (emptyOnPurpose) {
+        // Counted where a window would open; an inactive app counts nothing.
+        impression?.appeared();
+        impression?.closed();
+        return false;
       }
       if (content.deliveryMethod == DeliveryMethod.modal ||
           content.deliveryMethod == DeliveryMethod.bottomSheet ||

@@ -1,4 +1,5 @@
 import '../ui/delivery_methods/tooltip/tooltip_content.dart';
+import '../models/actions/action.dart';
 import '../models/internal/campaign_content.dart';
 import '../models/internal/delivery_type.dart';
 import '../models/internal/element.dart';
@@ -38,6 +39,55 @@ bool isContentRenderable(
     }
     return true;
   });
+}
+
+/// The keys of `variables` the SDK draws an in-app from; any other may be the
+/// app's own layout.
+const _knownVariables = {
+  'frameUI',
+  'elements',
+  'onLoad',
+  'onImpression',
+  'onVisibleImpression',
+  'onClose',
+  'tooltipConfig',
+  'positioning',
+};
+
+final _emptyOnPurpose = Expando<bool>();
+
+/// An in-app the server left empty on purpose (an A/B control group): nothing
+/// is shown, but its impression counts.
+bool isEmptyOnPurpose(CampaignContent content) =>
+    _emptyOnPurpose[content] ?? false;
+
+/// Decided while parsing: the [parsed] contents of a payload no longer show
+/// that `variables` was missing or that a damaged content was dropped.
+void markEmptyOnPurpose(List<dynamic> raw, List<CampaignContent> parsed) {
+  if (raw.length != 1 || parsed.length != 1) return;
+  final content = parsed.single;
+  final variables = content.variables;
+  final image = variables.frameUI?.container.style?.backgroundImage;
+  _emptyOnPurpose[content] =
+      content.step == null &&
+      const [
+        DeliveryMethod.modal,
+        DeliveryMethod.bottomSheet,
+        DeliveryMethod.fullScreen,
+        DeliveryMethod.snackBar,
+      ].contains(content.deliveryMethod) &&
+      raw.single['variables'] != null &&
+      variables.raw.keys.every(_knownVariables.contains) &&
+      (variables.elements ?? const []).isEmpty &&
+      // The app may draw the products or items itself.
+      content.products == null &&
+      content.items == null &&
+      (image ?? '').trim().isEmpty &&
+      (content.events ?? const []).any(
+        (event) =>
+            event.type == Action.visibleImpression &&
+            event.urls.any((url) => url.trim().isNotEmpty),
+      );
 }
 
 /// An items container draws cards, or at least the space its style reserves.

@@ -61,4 +61,142 @@ void main() {
       }
     });
   }
+
+  group('empty on purpose', () {
+    bool emptyOnPurpose(
+      Map<String, Object?>? variables, {
+      String method = 'bottom_sheet',
+      int? step,
+      List<Object?> urls = const ['http://127.0.0.1/shown'],
+      Map<String, Object?> data = const {},
+    }) => CampaignVariation.fromJson({
+      'campaignId': 'c',
+      'experienceId': 'e',
+      'variationId': 'v',
+      'decisionId': 'd',
+      'contents': [
+        {
+          'contentId': 'c',
+          'contentType': 'native',
+          'deliveryMethod': method,
+          'step': ?step,
+          'variables': ?variables,
+          'events': [
+            {'type': 'visible_impression', 'urls': urls},
+          ],
+          ...data,
+        },
+      ],
+    }).contents.any(isEmptyOnPurpose);
+    Map<String, Object?> background(String? image) => {
+      'frameUI': {
+        'container': {
+          'style': {'backgroundImage': image},
+        },
+      },
+    };
+
+    test('only in-apps with a window or a snackbar', () {
+      expect(
+        [
+          for (final method in [
+            'modal', 'bottom_sheet', 'full_screen', 'snackbar', //
+            'inline', 'json', 'tooltip', 'future-method',
+          ])
+            if (emptyOnPurpose({}, method: method)) method,
+        ],
+        ['modal', 'bottom_sheet', 'full_screen', 'snackbar'],
+      );
+    });
+
+    test('needs variables without elements or keys of the app', () {
+      expect(emptyOnPurpose({}), isTrue);
+      expect(emptyOnPurpose({'elements': null}), isTrue);
+      expect(emptyOnPurpose({'elements': <Object?>[]}), isTrue);
+      expect(emptyOnPurpose(null), isFalse);
+      for (final key in ['Elements', 'title', 'index']) {
+        expect(emptyOnPurpose({key: null}), isFalse, reason: key);
+      }
+      expect(
+        emptyOnPurpose({
+          'elements': [
+            {'type': 'future-element'},
+          ],
+        }),
+        isFalse,
+      );
+    });
+
+    test('needs a frame without a background image', () {
+      expect(emptyOnPurpose(background(null)), isTrue);
+      expect(emptyOnPurpose(background(' ')), isTrue);
+      expect(emptyOnPurpose(background('http://127.0.0.1/image')), isFalse);
+    });
+
+    test('a damaged frame is not empty on purpose', () {
+      for (final key in ['tooltipConfig', 'positioning', 'onLoad']) {
+        expect(
+          emptyOnPurpose({
+            'frameUI': 'damaged',
+            key: <String, Object?>{},
+          }),
+          isFalse,
+          reason: key,
+        );
+      }
+    });
+
+    test('products and items may be drawn by the app', () {
+      Map<String, Object?> products(List<Object?> slots) => {
+        'products': {'strategyId': 's', 'fallback': false, 'slots': slots},
+      };
+      expect(emptyOnPurpose({}, data: {'products': null, 'items': null}), isTrue);
+      expect(emptyOnPurpose({}, data: products([])), isFalse);
+      expect(
+        emptyOnPurpose(
+          {},
+          data: products([
+            {'item': <String, Object?>{}, 'fallback': false, 'strId': 1},
+          ]),
+        ),
+        isFalse,
+      );
+      expect(emptyOnPurpose({}, data: {'items': <Object?>[]}), isFalse);
+      expect(
+        emptyOnPurpose(
+          {},
+          data: {
+            'items': [
+              {'id': 'i'},
+            ],
+          },
+        ),
+        isFalse,
+      );
+    });
+
+    test('needs an impression URL', () {
+      expect(emptyOnPurpose({}, urls: []), isFalse);
+      expect(emptyOnPurpose({}, urls: [' ']), isFalse);
+      expect(emptyOnPurpose({}, urls: ['', 'http://127.0.0.1/shown']), isTrue);
+    });
+
+    test('a step is not a root', () {
+      expect(emptyOnPurpose({}, step: 1), isFalse);
+    });
+
+    test('every key an in-app is drawn from is known', () {
+      expect(
+        emptyOnPurpose({
+          'tooltipConfig': <String, Object?>{},
+          'positioning': <String, Object?>{},
+          for (final action in [
+            'onLoad', 'onImpression', 'onVisibleImpression', 'onClose', //
+          ])
+            action: {'action': 'load'},
+        }),
+        isTrue,
+      );
+    });
+  });
 }
